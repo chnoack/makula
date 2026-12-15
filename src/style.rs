@@ -11,6 +11,18 @@ const CSS: &str = r#"
     background-color: #262626;
 }
 
+/* ---- thumbnail sidebar ------------------------------------------- */
+.makula-thumbnails {
+    padding: 6px;
+}
+.makula-thumbnails > row {
+    padding: 4px 0;
+    border-radius: 8px;
+}
+.makula-thumbnails .caption {
+    color: alpha(@window_fg_color, 0.7);
+}
+
 /* ---- ratatui-style footer ----------------------------------------- */
 .makula-footer {
     background-color: alpha(@window_fg_color, 0.04);

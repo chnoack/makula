@@ -11,9 +11,11 @@ use crate::commands::{self, COMMANDS, Command};
 use crate::dialogs;
 use crate::footer::Footer;
 use crate::layout::{self, PageLayout, Zoom};
+use crate::render::render_area;
 use crate::rotation::Rotation;
 use crate::save;
 use crate::selection::{Granularity, Selection};
+use crate::sidebar::Sidebar;
 
 /// Delay before re-rendering a page at full quality after a resize.
 const RERENDER_DELAY: Duration = Duration::from_millis(120);
@@ -186,6 +188,8 @@ struct Inner {
     context_menu: gtk::PopoverMenu,
     toasts: adw::ToastOverlay,
     footer: Footer,
+    split: adw::OverlaySplitView,
+    sidebar: Sidebar,
     state: RefCell<State>,
     rendered: RefCell<Option<Rendered>>,
     rerender_scheduled: Cell<bool>,
@@ -211,6 +215,12 @@ impl Viewer {
             .action_name("win.open")
             .tooltip_text("Open… (o)")
             .build();
+        let sidebar_button = gtk::Button::builder()
+            .icon_name("sidebar-show-symbolic")
+            .action_name("win.toggle-sidebar")
+            .tooltip_text("Page Thumbnails (m)")
+            .build();
+        header.pack_start(&sidebar_button);
         header.pack_start(&open_button);
 
         let save_button = gtk::Button::builder()
@@ -293,7 +303,16 @@ impl Viewer {
             .transition_type(gtk::StackTransitionType::Crossfade)
             .build();
         stack.add_named(&empty, Some("empty"));
-        stack.add_named(&canvas, Some("document"));
+        let sidebar = Sidebar::new();
+        let split = adw::OverlaySplitView::builder()
+            .sidebar(&sidebar.widget)
+            .content(&canvas)
+            .show_sidebar(false)
+            .min_sidebar_width(150.0)
+            .max_sidebar_width(190.0)
+            .sidebar_width_fraction(0.2)
+            .build();
+        stack.add_named(&split, Some("document"));
         stack.set_visible_child_name("empty");
 
         let toasts = adw::ToastOverlay::new();
@@ -349,6 +368,8 @@ impl Viewer {
             context_menu,
             toasts,
             footer,
+            split,
+            sidebar,
             state: RefCell::default(),
             rendered: RefCell::default(),
             rerender_scheduled: Cell::new(false),
@@ -356,6 +377,13 @@ impl Viewer {
             force_close: Cell::new(false),
             prompting: Cell::new(false),
         }));
+
+        let weak = viewer.weak();
+        viewer.0.sidebar.connect_page_selected(move |index| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.go_to(|_, _| index as i32, 0.0);
+            }
+        });
 
         viewer.setup_actions();
         viewer.setup_keyboard();
@@ -594,6 +622,7 @@ impl Viewer {
                     state.pan = (0.0, 0.0);
                 }
                 self.0.rendered.replace(None);
+                self.sync_sidebar_document();
                 self.0.stack.set_visible_child_name("document");
                 self.0.canvas.grab_focus();
                 self.refresh();
@@ -650,6 +679,7 @@ impl Viewer {
             }
         }
         self.0.rendered.replace(None);
+        self.sync_sidebar_document();
         self.refresh();
         self.0.canvas.queue_draw();
         self.toast(&format!("Saved “{name}”"));
@@ -755,8 +785,16 @@ impl Viewer {
             Command::PrevPage => self.go_to(|current, _| current - 1, 0.0),
             Command::FirstPage => self.go_to(|_, _| 0, 0.0),
             Command::LastPage => self.go_to(|_, n| n - 1, 0.0),
+            // With the thumbnails open, ↑ / ↓ move between pages like in Preview.
+            Command::ScrollDown if self.0.split.shows_sidebar() => {
+                self.go_to(|current, _| current + 1, 0.0)
+            }
+            Command::ScrollUp if self.0.split.shows_sidebar() => {
+                self.go_to(|current, _| current - 1, 0.0)
+            }
             Command::ScrollDown => self.scroll_vertically(KEY_SCROLL_STEP),
             Command::ScrollUp => self.scroll_vertically(-KEY_SCROLL_STEP),
+            Command::ToggleSidebar => self.show_sidebar(!self.0.split.shows_sidebar()),
             Command::ScrollRight => self.scroll_horizontally(KEY_SCROLL_STEP),
             Command::ScrollLeft => self.scroll_horizontally(-KEY_SCROLL_STEP),
             Command::ZoomIn => self.zoom_step(true, None),
@@ -773,6 +811,8 @@ impl Viewer {
                 }
             }
             Command::SelectDocument => self.set_selection(Selection::Document),
+            // Esc closes the thumbnails first, then clears the selection.
+            Command::ClearSelection if self.0.split.shows_sidebar() => self.show_sidebar(false),
             Command::ClearSelection => self.set_selection(Selection::None),
             Command::Copy => self.copy(),
             Command::Open => self.choose_file(),
@@ -909,6 +949,9 @@ impl Viewer {
             }
             state.pan = (0.0, 0.0);
         }
+        if let Some(doc) = self.0.state.borrow().doc.as_ref() {
+            self.0.sidebar.set_rotations(&doc.rotations);
+        }
         self.0.force_render.set(true);
         self.refresh();
         self.0.canvas.queue_draw();
@@ -1030,8 +1073,28 @@ impl Viewer {
         self.0.toasts.add_toast(toast);
     }
 
-    /// Sync title, action sensitivity and footer status with the state.
+    fn show_sidebar(&self, show: bool) {
+        self.0.split.set_show_sidebar(show);
+        self.refresh();
+    }
+
+    /// Hand the current document to the thumbnail sidebar.
+    fn sync_sidebar_document(&self) {
+        if let Some(doc) = self.0.state.borrow().doc.as_ref() {
+            self.0.sidebar.set_document(&doc.document, &doc.rotations);
+        }
+    }
+
+    /// Sync title, actions, footer and sidebar with the state.
     fn refresh(&self) {
+        self.refresh_widgets();
+        let current = self.current_page();
+        if let Some(index) = current {
+            self.0.sidebar.select(index as u32);
+        }
+    }
+
+    fn refresh_widgets(&self) {
         let state = self.0.state.borrow();
         let window = &self.0.window;
         let enable = |name: &str, enabled: bool| {
@@ -1090,7 +1153,11 @@ impl Viewer {
                 enable("select-page", true);
                 enable("select-document", true);
                 enable("copy", has_selection);
-                enable("clear-selection", has_selection);
+                enable(
+                    "clear-selection",
+                    has_selection || self.0.split.shows_sidebar(),
+                );
+                enable("toggle-sidebar", true);
                 self.0
                     .footer
                     .set_status(&state.selection.describe(doc.n_pages));
@@ -1119,6 +1186,7 @@ impl Viewer {
                     "rotate-all-right",
                     "rotate-all-left",
                     "save",
+                    "toggle-sidebar",
                 ] {
                     enable(name, false);
                 }
@@ -1337,31 +1405,4 @@ impl Viewer {
             }
         });
     }
-}
-
-/// Render the part `(x, y, width, height)` (device pixels, relative to the
-/// rotated page's origin) of a page at `scale` device pixels per point.
-fn render_area(
-    page: &poppler::Page,
-    rotation: Rotation,
-    scale: f64,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-) -> Result<cairo::ImageSurface, cairo::Error> {
-    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)?;
-    {
-        let cr = cairo::Context::new(&surface)?;
-        cr.set_source_rgb(1.0, 1.0, 1.0);
-        cr.paint()?;
-        cr.translate(-x as f64, -y as f64);
-        cr.scale(scale, scale);
-        let (w, h) = page.size();
-        let (xx, yx, xy, yy, x0, y0) = rotation.matrix(w, h);
-        cr.transform(cairo::Matrix::new(xx, yx, xy, yy, x0, y0));
-        page.render(&cr);
-    }
-    surface.flush();
-    Ok(surface)
 }

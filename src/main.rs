@@ -4,9 +4,11 @@ mod commands;
 mod dialogs;
 mod footer;
 mod layout;
+mod render;
 mod rotation;
 mod save;
 mod selection;
+mod sidebar;
 mod style;
 mod viewer;
 

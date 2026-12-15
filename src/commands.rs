@@ -15,6 +15,7 @@ pub enum Command {
     ScrollUp,
     ScrollLeft,
     ScrollRight,
+    ToggleSidebar,
     ZoomIn,
     ZoomOut,
     ZoomFit,
@@ -143,6 +144,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: None,
     },
     CommandInfo {
+        command: Command::ToggleSidebar,
+        action: "toggle-sidebar",
+        group: Group::Navigation,
+        description: "Show page thumbnails (↑ ↓ then move between pages)",
+        keys: &["m"],
+        footer: Some(("m", "Pages")),
+    },
+    CommandInfo {
         command: Command::ZoomIn,
         action: "zoom-in",
         group: Group::Zoom,
@@ -226,7 +235,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::ClearSelection,
         action: "clear-selection",
         group: Group::Selection,
-        description: "Clear the selection",
+        description: "Close the thumbnails, or clear the selection",
         keys: &["Esc"],
         footer: Some(("Esc", "Unselect")),
     },
@@ -313,6 +322,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Up | Key::KP_Up | Key::k => Some(ScrollUp),
         Key::Left | Key::KP_Left => Some(ScrollLeft),
         Key::Right | Key::KP_Right => Some(ScrollRight),
+        Key::m => Some(ToggleSidebar),
         Key::r => Some(RotatePageRight),
         Key::l => Some(RotatePageLeft),
         Key::R => Some(RotateAllRight),
@@ -360,6 +370,7 @@ mod tests {
         assert_eq!(for_key(Key::question, M::SHIFT_MASK), Some(Command::Help));
         assert_eq!(for_key(Key::i, none), Some(Command::About));
         assert_eq!(for_key(Key::s, none), Some(Command::Save));
+        assert_eq!(for_key(Key::m, none), Some(Command::ToggleSidebar));
         assert_eq!(for_key(Key::s, M::CONTROL_MASK), Some(Command::Save));
     }
 
@@ -410,6 +421,7 @@ mod tests {
             Command::ScrollUp,
             Command::ScrollLeft,
             Command::ScrollRight,
+            Command::ToggleSidebar,
             Command::ZoomIn,
             Command::ZoomOut,
             Command::ZoomFit,

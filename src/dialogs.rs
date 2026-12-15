@@ -47,6 +47,7 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>) {
         ("Select a line", &["Triple-click"]),
         ("Clear the selection", &["Click"]),
         ("Turn pages (pan when zoomed in)", &["Scroll", "‹ ›"]),
+        ("Go to a page", &["Click thumbnail"]),
         ("Zoom", &["Ctrl+Scroll", "Pinch"]),
         ("Rotate the page", &["↺ ↻"]),
         ("Open a document", &["Drop file"]),
