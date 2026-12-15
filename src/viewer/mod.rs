@@ -165,16 +165,17 @@ impl Viewer {
         }));
 
         let weak = viewer.weak();
-        viewer.0.sidebar.connect_page_selected(move |index| {
+        viewer.0.sidebar.connect_selection_changed(move |target| {
             if let Some(viewer) = Self::upgrade(&weak) {
-                viewer.go_to(|_, _| index as i32, 0.0);
+                viewer.thumbnails_selected(target);
             }
         });
 
         let weak = viewer.weak();
-        viewer.0.sidebar.connect_page_moved(move |from, to| {
+        viewer.0.sidebar.connect_pages_moved(move |positions, gap| {
             if let Some(viewer) = Self::upgrade(&weak) {
-                viewer.move_page(from as i32, to as i32);
+                let positions: Vec<i32> = positions.into_iter().map(|p| p as i32).collect();
+                viewer.move_pages(&positions, gap as i32);
             }
         });
 
@@ -324,7 +325,7 @@ impl Viewer {
                     self.set_selection(Selection::Page(page));
                 }
             }
-            Command::DeletePage => self.delete_page(),
+            Command::DeletePage => self.delete_pages(),
             Command::Undo => self.undo(),
             Command::SelectDocument => self.set_selection(Selection::Document),
             // Esc closes the thumbnails first, then clears the selection.
@@ -362,6 +363,24 @@ impl Viewer {
         let toast = adw::Toast::new(message);
         toast.set_timeout(2);
         self.0.toasts.add_toast(toast);
+    }
+
+    /// The selected thumbnails changed: show `target`, or, if the current
+    /// page is no longer selected, the first selected one.
+    fn thumbnails_selected(&self, target: Option<u32>) {
+        let target = target.or_else(|| {
+            let selected = self.0.sidebar.selected();
+            let current = self.current_page()? as u32;
+            selected
+                .first()
+                .copied()
+                .filter(|_| !selected.contains(&current))
+        });
+        if let Some(target) = target {
+            self.go_to(|_, _| target as i32, 0.0);
+        }
+        // The enabled commands depend on the selection.
+        self.refresh();
     }
 
     fn show_sidebar(&self, show: bool) {
@@ -468,10 +487,11 @@ impl Viewer {
         match command {
             Command::PrevPage | Command::FirstPage => index > 0,
             Command::NextPage | Command::LastPage => index + 1 < doc.n_pages(),
-            // Only for the page highlighted in the thumbnails, and never
-            // the last one left.
+            // Only for pages selected in the thumbnails, and never all.
             Command::DeletePage => {
-                self.0.split.shows_sidebar() && doc.n_pages() > 1 && !self.0.saving.get()
+                self.0.split.shows_sidebar()
+                    && (self.chosen_pages().len() as i32) < doc.n_pages()
+                    && !self.0.saving.get()
             }
             Command::Undo => doc.pages.can_undo() && !self.0.saving.get(),
             Command::ZoomIn => scale < layout::MAX_SCALE,

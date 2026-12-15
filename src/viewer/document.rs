@@ -81,26 +81,30 @@ impl OpenDocument {
         self.document.page(self.pages.get(position)?)
     }
 
-    /// Hide the current page and show the next one (the previous one at
-    /// the end). Returns where it was; `None` for the last page left.
-    pub(super) fn delete_current(&mut self) -> Option<i32> {
-        let position = self.position();
-        if !self.pages.delete(position) {
-            return None;
-        }
-        self.page = self.page_at(position.min(self.n_pages() - 1))?;
-        Some(position)
-    }
-
-    /// Move the page at `from` to `to`, and show it.
-    pub(super) fn move_page(&mut self, from: i32, to: i32) -> bool {
-        if !self.pages.move_page(from, to) {
+    /// Hide the pages at `positions` and show the one after the first of
+    /// them (the last page, at the end). `false` if that would hide every
+    /// page.
+    pub(super) fn delete(&mut self, positions: &[i32]) -> bool {
+        let Some(&first) = positions.iter().min() else {
+            return false;
+        };
+        if !self.pages.delete(positions) {
             return false;
         }
-        if let Some(page) = self.page_at(to) {
+        if let Some(page) = self.page_at(first.min(self.n_pages() - 1)) {
             self.page = page;
         }
         true
+    }
+
+    /// Move the pages at `positions` into the gap before `gap`, keeping their
+    /// order, and show the first of them. Returns where they are now.
+    pub(super) fn move_pages(&mut self, positions: &[i32], gap: i32) -> Option<i32> {
+        let start = self.pages.move_pages(positions, gap)?;
+        if let Some(page) = self.page_at(start) {
+            self.page = page;
+        }
+        Some(start)
     }
 
     /// Undo the last deletion or move, and show the page it was about.
@@ -192,28 +196,54 @@ impl PageOrder {
             .map(|p| p as i32)
     }
 
-    /// Hide the page at `position`; never the last one left.
-    pub(super) fn delete(&mut self, position: i32) -> bool {
-        let Some(index) = self.get(position).filter(|_| self.shown.len() > 1) else {
+    /// Hide the pages at `positions`; never all of them.
+    pub(super) fn delete(&mut self, positions: &[i32]) -> bool {
+        let positions = self.valid(positions);
+        let Some(&first) = positions.first() else {
             return false;
         };
-        self.history.push((self.shown.clone(), index));
-        self.shown.remove(position as usize);
+        if positions.len() >= self.shown.len() {
+            return false;
+        }
+        self.history.push((self.shown.clone(), self.shown[first]));
+        for &p in positions.iter().rev() {
+            self.shown.remove(p);
+        }
         true
     }
 
-    /// Move the page at `from` so that it ends up at `to`.
-    pub(super) fn move_page(&mut self, from: i32, to: i32) -> bool {
-        let (Some(index), Some(_)) = (self.get(from), self.get(to)) else {
-            return false;
-        };
-        if from == to {
-            return false;
+    /// Move the pages at `positions`, in their order, into the gap before
+    /// position `gap` (the length of the list: at the end). Returns where the
+    /// first of them is now; `None` if nothing moves.
+    pub(super) fn move_pages(&mut self, positions: &[i32], gap: i32) -> Option<i32> {
+        let positions = self.valid(positions);
+        let gap = (gap.max(0) as usize).min(self.shown.len());
+        let moved: Vec<i32> = positions.iter().map(|&p| self.shown[p]).collect();
+        let first = *moved.first()?;
+        let at = gap - positions.iter().filter(|&&p| p < gap).count();
+        let mut order: Vec<i32> = (0..self.shown.len())
+            .filter(|p| positions.binary_search(p).is_err())
+            .map(|p| self.shown[p])
+            .collect();
+        order.splice(at..at, moved);
+        if order == self.shown {
+            return None;
         }
-        self.history.push((self.shown.clone(), index));
-        self.shown.remove(from as usize);
-        self.shown.insert(to as usize, index);
-        true
+        self.history
+            .push((std::mem::replace(&mut self.shown, order), first));
+        Some(at as i32)
+    }
+
+    /// `positions` that exist, sorted, without duplicates.
+    fn valid(&self, positions: &[i32]) -> Vec<usize> {
+        let mut valid: Vec<usize> = positions
+            .iter()
+            .filter_map(|&p| usize::try_from(p).ok())
+            .filter(|&p| p < self.shown.len())
+            .collect();
+        valid.sort_unstable();
+        valid.dedup();
+        valid
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -252,8 +282,8 @@ mod tests {
     #[test]
     fn deleting_and_undoing() {
         let mut pages = PageOrder::new(4);
-        assert!(pages.delete(1));
-        assert!(pages.delete(2));
+        assert!(pages.delete(&[1]));
+        assert!(pages.delete(&[2]));
         assert_eq!(pages.as_slice(), [0, 2]);
         assert_eq!(pages.deleted(4), [1, 3]);
         assert_eq!(pages.order(), None);
@@ -264,35 +294,62 @@ mod tests {
     }
 
     #[test]
-    fn never_deletes_the_last_page() {
-        let mut pages = PageOrder::new(2);
-        assert!(pages.delete(0));
-        assert!(!pages.delete(0));
-        assert!(!pages.delete(5));
-        assert_eq!(pages.as_slice(), [1]);
+    fn deletes_several_pages_in_one_step() {
+        let mut pages = PageOrder::new(5);
+        assert!(pages.delete(&[3, 1, 3, 9]));
+        assert_eq!(pages.as_slice(), [0, 2, 4]);
+        assert_eq!(pages.undo(), Some(1));
+        assert_eq!(pages.as_slice(), [0, 1, 2, 3, 4]);
     }
 
     #[test]
-    fn moving_and_undoing() {
+    fn never_deletes_every_page() {
+        let mut pages = PageOrder::new(3);
+        assert!(!pages.delete(&[0, 1, 2]));
+        assert!(!pages.delete(&[]));
+        assert!(!pages.delete(&[5]));
+        assert!(pages.delete(&[0, 1]));
+        assert!(!pages.delete(&[0]));
+        assert_eq!(pages.as_slice(), [2]);
+    }
+
+    #[test]
+    fn moving_one_page() {
         let mut pages = PageOrder::new(4);
-        assert!(pages.move_page(0, 3));
+        // Into the gap after the last page.
+        assert_eq!(pages.move_pages(&[0], 4), Some(3));
         assert_eq!(pages.as_slice(), [1, 2, 3, 0]);
         assert_eq!(pages.position_of(0), Some(3));
         assert_eq!(pages.order(), Some(vec![1, 2, 3, 0]));
-        assert!(pages.move_page(2, 0));
+        // Up, into the gap before the first page.
+        assert_eq!(pages.move_pages(&[2], 0), Some(0));
         assert_eq!(pages.as_slice(), [3, 1, 2, 0]);
-        assert!(!pages.move_page(1, 1));
-        assert!(!pages.move_page(0, 4));
+        // Into the gaps right before or after itself: no move.
+        assert_eq!(pages.move_pages(&[1], 1), None);
+        assert_eq!(pages.move_pages(&[1], 2), None);
         assert_eq!(pages.undo(), Some(3));
         assert_eq!(pages.undo(), Some(0));
         assert_eq!(pages.order(), None);
     }
 
     #[test]
+    fn moving_several_pages_keeps_their_order() {
+        let mut pages = PageOrder::new(6);
+        // Pages 0 and 2 after page 4.
+        assert_eq!(pages.move_pages(&[2, 0], 5), Some(3));
+        assert_eq!(pages.as_slice(), [1, 3, 4, 0, 2, 5]);
+        // And back to the front, in one step.
+        assert_eq!(pages.move_pages(&[3, 4], 0), Some(0));
+        assert_eq!(pages.as_slice(), [0, 2, 1, 3, 4, 5]);
+        assert_eq!(pages.undo(), Some(0));
+        assert_eq!(pages.as_slice(), [1, 3, 4, 0, 2, 5]);
+    }
+
+    #[test]
     fn moving_back_is_no_change() {
         let mut pages = PageOrder::new(3);
-        pages.move_page(0, 2);
-        pages.move_page(2, 0);
+        pages.move_pages(&[0], 3);
+        pages.move_pages(&[2], 0);
         assert_eq!(pages.order(), None);
         assert!(pages.can_undo());
     }
@@ -300,8 +357,8 @@ mod tests {
     #[test]
     fn deleted_and_moved_together() {
         let mut pages = PageOrder::new(4);
-        pages.delete(0);
-        pages.move_page(2, 0);
+        pages.delete(&[0]);
+        pages.move_pages(&[2], 0);
         assert_eq!(pages.as_slice(), [3, 1, 2]);
         assert_eq!(pages.deleted(4), [0]);
         assert_eq!(pages.order(), Some(vec![3, 1, 2]));

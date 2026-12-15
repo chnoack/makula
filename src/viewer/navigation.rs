@@ -117,16 +117,37 @@ impl Viewer {
         self.update_view();
     }
 
-    /// Rotate the current page (or every page) by 90°.
+    /// Positions of the pages commands like delete and rotate work on: the
+    /// pages selected in the thumbnails while they are open, otherwise the
+    /// current page.
+    pub(super) fn chosen_pages(&self) -> Vec<i32> {
+        let selected = if self.0.split.shows_sidebar() {
+            self.0.sidebar.selected()
+        } else {
+            Vec::new()
+        };
+        if selected.is_empty() {
+            self.current_page().into_iter().collect()
+        } else {
+            selected.into_iter().map(|p| p as i32).collect()
+        }
+    }
+
+    /// Rotate the chosen pages (or every page) by 90°.
     pub(super) fn rotate(&self, all_pages: bool, clockwise: bool) {
+        let chosen = self.chosen_pages();
         {
             let mut state = self.0.state.borrow_mut();
             let Some(doc) = state.doc.as_mut() else {
                 return;
             };
-            let current = doc.page.index() as usize;
-            for (index, rotation) in doc.rotations.iter_mut().enumerate() {
-                if all_pages || index == current {
+            let indices: Vec<i32> = if all_pages {
+                doc.pages.as_slice().to_vec()
+            } else {
+                chosen.iter().filter_map(|&p| doc.pages.get(p)).collect()
+            };
+            for index in indices {
+                if let Some(rotation) = doc.rotations.get_mut(index as usize) {
                     *rotation = rotation.turned(clockwise);
                 }
             }
@@ -139,21 +160,21 @@ impl Viewer {
         self.update_view();
     }
 
-    /// Delete the current page (the one highlighted in the thumbnails).
-    /// Like rotations, this is an unsaved change until the document is saved.
-    pub(super) fn delete_page(&self) {
-        let position = self.edit_pages(|doc| {
-            let index = doc.page.index();
-            let position = doc.delete_current()?;
-            Some((position, index))
+    /// Delete the chosen pages (those selected in the thumbnails). Like
+    /// rotations, this is an unsaved change until the document is saved.
+    pub(super) fn delete_pages(&self) {
+        let chosen = self.chosen_pages();
+        let deleted = self.edit_pages(|doc| {
+            let indices: Vec<i32> = chosen.iter().filter_map(|&p| doc.pages.get(p)).collect();
+            doc.delete(&chosen).then_some(indices)
         });
-        let Some((position, index)) = position else {
+        let Some(deleted) = deleted else {
             return;
         };
         {
             let mut state = self.0.state.borrow_mut();
             let on_page = match state.selection {
-                Selection::Area { page, .. } | Selection::Page(page) => page == index,
+                Selection::Area { page, .. } | Selection::Page(page) => deleted.contains(&page),
                 Selection::None | Selection::Document => false,
             };
             if on_page {
@@ -162,8 +183,12 @@ impl Viewer {
         }
         self.update_view();
 
+        let title = match chosen.as_slice() {
+            [position] => format!("Page {} deleted", position + 1),
+            _ => format!("{} pages deleted", chosen.len()),
+        };
         let toast = adw::Toast::builder()
-            .title(format!("Page {} deleted", position + 1))
+            .title(title)
             .button_label("_Undo")
             .action_name("win.undo")
             .timeout(5)
@@ -171,18 +196,18 @@ impl Viewer {
         self.0.toasts.add_toast(toast);
     }
 
-    /// Move the page at position `from` to `to` (thumbnail drag and drop),
-    /// and show it.
-    pub(super) fn move_page(&self, from: i32, to: i32) {
+    /// Move the pages at `positions` into the gap before `gap` (thumbnail
+    /// drag and drop), and keep them selected.
+    pub(super) fn move_pages(&self, positions: &[i32], gap: i32) {
         // Not while saving: the saved file replaces the document.
         if self.0.saving.get() {
             self.toast("Pages cannot be moved while saving");
             return;
         }
-        if self
-            .edit_pages(|doc| doc.move_page(from, to).then_some(()))
-            .is_some()
-        {
+        if let Some(start) = self.edit_pages(|doc| doc.move_pages(positions, gap)) {
+            self.0
+                .sidebar
+                .select_range(start as u32, positions.len() as u32);
             self.update_view();
         }
     }

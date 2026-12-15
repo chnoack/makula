@@ -5,7 +5,8 @@
 //! (visible or about to be), and cached until the document or the page's
 //! rotation changes.
 //!
-//! Thumbnails can be dragged to reorder the pages. Each item names its page
+//! Several thumbnails can be selected (Ctrl- and Shift-click) and dragged
+//! together to reorder the pages. Each item names its page
 //! in the file, so moving or deleting pages moves items without re-rendering
 //! them.
 
@@ -63,7 +64,7 @@ struct ThumbJob {
     result: Pending<Option<Bitmap>>,
 }
 
-type MoveHandler = Box<dyn Fn(u32, u32)>;
+type MoveHandler = Box<dyn Fn(Vec<u32>, u32)>;
 
 #[derive(Default)]
 struct State {
@@ -78,11 +79,14 @@ struct State {
     idle_scheduled: Cell<bool>,
     /// Set while the selection is changed programmatically.
     syncing: Cell<bool>,
-    /// Position of the thumbnail being dragged, if one is.
-    dragging: Cell<Option<u32>>,
+    /// Positions of the thumbnails being dragged.
+    dragging: RefCell<Vec<u32>>,
+    /// The selection when the mouse button went down: pressing selects the
+    /// thumbnail under the pointer, but dragging takes the whole selection.
+    selected_at_press: RefCell<Vec<u32>>,
     /// Pointer height over the list while dragging, for autoscrolling.
     drag_y: Cell<Option<f64>>,
-    /// Called with `(from, to)` positions when a thumbnail is dropped.
+    /// Called with the dragged positions and the gap they were dropped in.
     on_move: RefCell<Option<MoveHandler>>,
 }
 
@@ -105,7 +109,7 @@ pub struct Sidebar {
     pub widget: gtk::ScrolledWindow,
     list: gtk::ListView,
     pages: gtk::StringList,
-    selection: gtk::SingleSelection,
+    selection: gtk::MultiSelection,
     state: Rc<State>,
 }
 
@@ -113,11 +117,7 @@ impl Sidebar {
     pub fn new() -> Self {
         let state = Rc::new(State::default());
         let pages = gtk::StringList::new(&[]);
-        let selection = gtk::SingleSelection::builder()
-            .model(&pages)
-            .autoselect(false)
-            .can_unselect(false)
-            .build();
+        let selection = gtk::MultiSelection::new(Some(pages.clone()));
 
         let factory = gtk::SignalListItemFactory::new();
         let weak = Rc::downgrade(&state);
@@ -185,6 +185,18 @@ impl Sidebar {
             .css_classes(["navigation-sidebar", "makula-thumbnails"])
             .build();
 
+        // Before the thumbnail's own click handling changes the selection.
+        let press = gtk::GestureClick::builder()
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let (weak, model) = (Rc::downgrade(&state), selection.downgrade());
+        press.connect_pressed(move |_, _, _, _| {
+            if let (Some(state), Some(model)) = (weak.upgrade(), model.upgrade()) {
+                state.selected_at_press.replace(selected_positions(&model));
+            }
+        });
+        list.add_controller(press);
+
         let widget = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&list)
@@ -200,17 +212,28 @@ impl Sidebar {
         }
     }
 
-    /// Call `f` with the page index whenever the user picks a thumbnail.
-    pub fn connect_page_selected(&self, f: impl Fn(u32) + 'static) {
+    /// Call `f` whenever the user changes the selected thumbnails, with the
+    /// position of the one to show if that is clear (a thumbnail clicked or
+    /// Ctrl-clicked into the selection).
+    pub fn connect_selection_changed(&self, f: impl Fn(Option<u32>) + 'static) {
         let state = Rc::downgrade(&self.state);
-        self.selection.connect_selected_notify(move |selection| {
-            let index = selection.selected();
-            if state.upgrade().is_some_and(|s| !s.syncing.get())
-                && index != gtk::INVALID_LIST_POSITION
-            {
-                f(index);
-            }
-        });
+        self.selection
+            .connect_selection_changed(move |model, position, n_items| {
+                if state.upgrade().is_none_or(|s| s.syncing.get()) {
+                    return;
+                }
+                let mut added = (position..position + n_items).filter(|&p| model.is_selected(p));
+                let target = match (added.next(), added.next()) {
+                    (Some(only), None) => Some(only),
+                    _ => None,
+                };
+                f(target);
+            });
+    }
+
+    /// Positions of the selected thumbnails, in order.
+    pub fn selected(&self) -> Vec<u32> {
+        selected_positions(&self.selection)
     }
 
     /// Show the pages of a (new or reloaded) document.
@@ -266,9 +289,9 @@ impl Sidebar {
         }
     }
 
-    /// Call `f` with `(from, to)` positions when a thumbnail is dragged
-    /// elsewhere: the page at `from` should end up at `to`.
-    pub fn connect_page_moved(&self, f: impl Fn(u32, u32) + 'static) {
+    /// Call `f` when thumbnails are dragged elsewhere, with their positions
+    /// and the gap they were dropped in (0: before the first thumbnail).
+    pub fn connect_pages_moved(&self, f: impl Fn(Vec<u32>, u32) + 'static) {
         self.state.on_move.replace(Some(Box::new(f)));
     }
 
@@ -288,16 +311,24 @@ impl Sidebar {
         self.state.syncing.set(false);
     }
 
-    /// Highlight the current page and scroll it into view.
+    /// Highlight the current page and scroll it into view, unless it is
+    /// part of the selection already.
     pub fn select(&self, index: u32) {
-        if index >= self.pages.n_items() {
+        if index >= self.pages.n_items() || self.selection.is_selected(index) {
             return;
         }
         self.state.syncing.set(true);
-        self.selection.set_selected(index);
+        self.selection.select_item(index, true);
         self.state.syncing.set(false);
         self.list
             .scroll_to(index, gtk::ListScrollFlags::NONE, None::<gtk::ScrollInfo>);
+    }
+
+    /// Select the `n` thumbnails from `start` on (pages that were moved).
+    pub fn select_range(&self, start: u32, n: u32) {
+        self.state.syncing.set(true);
+        self.selection.select_range(start, n, true);
+        self.state.syncing.set(false);
     }
 }
 
@@ -345,7 +376,14 @@ fn setup_drag_and_drop(state: &std::rc::Weak<State>, item: &gtk::ListItem, cell:
     drag.connect_prepare(move |_, _, _| {
         let (state, item) = (weak.upgrade()?, weak_item.upgrade()?);
         let position = Some(item.position()).filter(|&p| p != gtk::INVALID_LIST_POSITION)?;
-        state.dragging.set(Some(position));
+        // A selected thumbnail takes the rest of the selection along.
+        let before = state.selected_at_press.take();
+        let dragged = if before.contains(&position) {
+            before
+        } else {
+            vec![position]
+        };
+        state.dragging.replace(dragged);
         Some(gdk::ContentProvider::for_value(&position.to_value()))
     });
     let weak_item = item.downgrade();
@@ -358,7 +396,7 @@ fn setup_drag_and_drop(state: &std::rc::Weak<State>, item: &gtk::ListItem, cell:
     let weak = state.clone();
     drag.connect_drag_end(move |_, _, _| {
         if let Some(state) = weak.upgrade() {
-            state.dragging.set(None);
+            state.dragging.take();
             state.drag_y.set(None);
         }
     });
@@ -371,7 +409,10 @@ fn setup_drag_and_drop(state: &std::rc::Weak<State>, item: &gtk::ListItem, cell:
         let Some(cell) = target.widget() else {
             return gdk::DragAction::empty();
         };
-        if weak.upgrade().is_none_or(|s| s.dragging.get().is_none()) {
+        if weak
+            .upgrade()
+            .is_none_or(|s| s.dragging.borrow().is_empty())
+        {
             return gdk::DragAction::empty();
         }
         let below = y > f64::from(cell.height()) / 2.0;
@@ -396,29 +437,24 @@ fn setup_drag_and_drop(state: &std::rc::Weak<State>, item: &gtk::ListItem, cell:
         let (Some(state), Some(item)) = (weak.upgrade(), weak_item.upgrade()) else {
             return false;
         };
-        let (Some(from), onto) = (state.dragging.take(), item.position()) else {
-            return false;
-        };
-        if onto == gtk::INVALID_LIST_POSITION {
+        let (dragged, onto) = (state.dragging.take(), item.position());
+        if dragged.is_empty() || onto == gtk::INVALID_LIST_POSITION {
             return false;
         }
         let below = y > f64::from(cell.height()) / 2.0;
-        let to = drop_position(from, onto, below);
-        if to != from
-            && let Some(on_move) = state.on_move.borrow().as_ref()
-        {
-            on_move(from, to);
+        if let Some(on_move) = state.on_move.borrow().as_ref() {
+            on_move(dragged, onto + u32::from(below));
         }
         true
     });
     cell.add_controller(drop);
 }
 
-/// Where the page at `from` ends up when dropped above or `below` the one at
-/// `onto`, counted after it was taken out of the list.
-fn drop_position(from: u32, onto: u32, below: bool) -> u32 {
-    let to = onto + u32::from(below);
-    if from < to { to - 1 } else { to }
+/// Positions of the selected items of `model`, in order.
+fn selected_positions(model: &gtk::MultiSelection) -> Vec<u32> {
+    (0..model.n_items())
+        .filter(|&p| model.is_selected(p))
+        .collect()
 }
 
 /// Scroll the list while a thumbnail is dragged near its top or bottom edge,
@@ -429,7 +465,7 @@ fn setup_autoscroll(state: &Rc<State>, widget: &gtk::ScrolledWindow) {
     let scroller = widget.downgrade();
     motion.connect_motion(move |_, _, y| {
         let Some(state) = weak.upgrade() else { return };
-        if state.dragging.get().is_none() || state.drag_y.replace(Some(y)).is_some() {
+        if state.dragging.borrow().is_empty() || state.drag_y.replace(Some(y)).is_some() {
             return; // not ours, or the ticker runs already
         }
         let (weak, scroller) = (Rc::downgrade(&state), scroller.clone());
@@ -648,20 +684,6 @@ mod tests {
         let upright = thumb_size(612.0, 792.0, Rotation::default());
         let turned = thumb_size(612.0, 792.0, Rotation::default().turned(true));
         assert!(turned.0 > turned.1 && upright.0 < upright.1);
-    }
-
-    #[test]
-    fn drop_positions() {
-        // Dropped below the page after it: one step down.
-        assert_eq!(drop_position(0, 1, true), 1);
-        // Dropped above the page after it: no move.
-        assert_eq!(drop_position(0, 1, false), 0);
-        // Upwards: before the target, or after it.
-        assert_eq!(drop_position(4, 1, false), 1);
-        assert_eq!(drop_position(4, 1, true), 2);
-        // To the very end and the very start.
-        assert_eq!(drop_position(0, 4, true), 4);
-        assert_eq!(drop_position(4, 0, false), 0);
     }
 
     #[test]

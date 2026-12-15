@@ -35,8 +35,9 @@ Built with GTK 4, libadwaita and Poppler.
 - **Rotation** in 90° steps: `r` / `l` for the current page, `R` / `L` for
   all pages
 - **Deleting and reordering pages**: with the thumbnails open, `Delete`
-  removes the highlighted page, and dragging a thumbnail moves its page
-  (the list scrolls when dragging near its edge). `u` (or `Ctrl+Z`, or Undo
+  removes the selected pages, and dragging thumbnails moves their pages
+  (the list scrolls when dragging near its edge). Ctrl-click and
+  Shift-click select several thumbnails; `r` / `l` then rotate all of them. `u` (or `Ctrl+Z`, or Undo
   in the note after deleting) undoes the last deletion or move, until the
   document is saved
 - **Saving**: `s` writes changes (page rotations, deletions and the new page
@@ -68,9 +69,9 @@ Built with GTK 4, libadwaita and Poppler.
 | `+` / `-`                 | Zoom in / out (also `=`, keypad `+` `-`, `Ctrl++`, `Ctrl+-`) |
 | `0`                       | Fit the page to the window (also `Ctrl+0`)                   |
 | `F`                       | Toggle between fitting the page's width and the whole page   |
-| `r` / `l`                 | Rotate the current page 90° right / left                     |
+| `r` / `l`                 | Rotate the current page (or the selected thumbnails) 90° right / left |
 | `R` / `L`                 | Rotate all pages 90° right / left                            |
-| `Delete`                  | Delete the page highlighted in the thumbnails                |
+| `Delete`                  | Delete the pages selected in the thumbnails                  |
 | `u`                       | Undo the last page deletion or move, until saved (also `Ctrl+Z`) |
 | `v`                       | Select the text of the current page                          |
 | `V`                       | Select the text of the whole document (also `Ctrl+A`)        |
@@ -95,7 +96,8 @@ Built with GTK 4, libadwaita and Poppler.
 | Ctrl + scroll, pinch     | Zoom around the pointer                                  |
 | Click a thumbnail        | Go to that page                                          |
 | Right-click on the page  | Copy, select page / all, zoom (incl. fit page / width), rotate page / all pages, save, save as |
-| Drag a thumbnail         | Move its page: dropped on the upper half of another thumbnail it goes before that page, on the lower half after it |
+| Ctrl / Shift-click a thumbnail | Add it to the selection / select the range up to it |
+| Drag a thumbnail         | Move its page (or all selected pages, in their order): dropped on the upper half of another thumbnail it goes before that page, on the lower half after it |
 | Header buttons           | Left: thumbnails, open, save. Right: rotate left / right, zoom out / in, previous / next page |
 | Footer entries           | Run the listed command                                   |
 | Drop a PDF on the window | Open it                                                  |
