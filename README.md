@@ -171,6 +171,7 @@ To install locally:
 ```sh
 cargo install --path .
 install -Dm644 data/io.github.makula.Makula.desktop ~/.local/share/applications/io.github.makula.Makula.desktop
+install -Dm644 data/icons/io.github.makula.Makula.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.makula.Makula.svg
 ```
 
 ## Project layout
@@ -199,7 +200,8 @@ src/
 ├── dialogs.rs    help and about dialogs
 └── style.rs      stylesheet
 data/
-└── io.github.makula.Makula.desktop   desktop entry
+├── io.github.makula.Makula.desktop   desktop entry
+└── icons/io.github.makula.Makula.svg  app icon
 ```
 
 ## License

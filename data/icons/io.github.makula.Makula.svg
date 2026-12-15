@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ebebef"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#62a0ea"/>
+      <stop offset="1" stop-color="#1a5fb4"/>
+    </linearGradient>
+    <linearGradient id="handle" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5e5c64"/>
+      <stop offset="1" stop-color="#241f31"/>
+    </linearGradient>
+    <radialGradient id="glass" cx="0.4" cy="0.35" r="0.75">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dfeafa"/>
+    </radialGradient>
+    <radialGradient id="spot" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffbe6f" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffbe6f" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="lens"><circle cx="74" cy="72" r="23"/></clipPath>
+  </defs>
+
+  <!-- page shadow and sheet with folded corner -->
+  <path d="M26 16h50l26 26v68a6 6 0 0 1-6 6H26a6 6 0 0 1-6-6V22a6 6 0 0 1 6-6z" fill="#000" opacity="0.15" transform="translate(0 3)"/>
+  <path d="M26 14h50l26 26v68a6 6 0 0 1-6 6H26a6 6 0 0 1-6-6V20a6 6 0 0 1 6-6z" fill="url(#page)"/>
+  <path d="M76 14v20a6 6 0 0 0 6 6h20z" fill="#c0bfbc"/>
+
+  <!-- text lines -->
+  <g fill="#c0bfbc">
+    <rect x="32" y="28" width="34" height="5" rx="2.5"/>
+    <rect x="32" y="42" width="40" height="5" rx="2.5"/>
+    <rect x="32" y="56" width="22" height="5" rx="2.5"/>
+    <rect x="32" y="70" width="18" height="5" rx="2.5"/>
+    <rect x="32" y="84" width="20" height="5" rx="2.5"/>
+    <rect x="32" y="98" width="44" height="5" rx="2.5"/>
+  </g>
+
+  <!-- handle -->
+  <path d="M90 88l20 20" stroke="url(#handle)" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- lens: glass, magnified lines, warm centre spot -->
+  <circle cx="74" cy="72" r="23" fill="url(#glass)"/>
+  <g clip-path="url(#lens)">
+    <circle cx="74" cy="72" r="16" fill="url(#spot)"/>
+    <g fill="#9a9996">
+      <rect x="44" y="56" width="52" height="8" rx="4"/>
+      <rect x="44" y="76" width="34" height="8" rx="4"/>
+    </g>
+  </g>
+  <circle cx="74" cy="72" r="23" fill="none" stroke="url(#ring)" stroke-width="7"/>
+  <path d="M60 62a17 17 0 0 1 12-8" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
+</svg>

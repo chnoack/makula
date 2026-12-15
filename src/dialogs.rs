@@ -73,7 +73,7 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>) {
 pub fn show_about(parent: &impl IsA<gtk::Widget>) {
     let about = adw::AboutDialog::builder()
         .application_name(crate::APP_NAME)
-        .application_icon("x-office-document")
+        .application_icon(crate::APP_ID)
         .version(crate::VERSION)
         .comments("A clean, native PDF previewer for Linux.\nBuilt with Rust, GTK 4, libadwaita and Poppler.")
         .developer_name("chnoack")
