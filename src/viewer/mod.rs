@@ -67,6 +67,12 @@ struct Inner {
     force_close: Cell<bool>,
     /// A "save changes?" prompt is open.
     prompting: Cell<bool>,
+    /// A file is being written on a worker thread.
+    saving: Cell<bool>,
+    /// The window was asked to close while saving; close when done.
+    close_after_save: Cell<bool>,
+    /// "Saving…", shown when writing takes a moment.
+    busy_toast: RefCell<Option<adw::Toast>>,
     /// Render at the current scale on the next draw instead of showing a
     /// scaled stale bitmap.
     force_render: Cell<bool>,
@@ -151,6 +157,9 @@ impl Viewer {
             force_render: Cell::new(false),
             force_close: Cell::new(false),
             prompting: Cell::new(false),
+            saving: Cell::new(false),
+            close_after_save: Cell::new(false),
+            busy_toast: RefCell::default(),
         }));
 
         let weak = viewer.weak();
@@ -280,6 +289,14 @@ impl Viewer {
     }
 
     fn execute(&self, command: Command) {
+        // Disabled actions never reach here; this also covers direct calls.
+        let allowed = {
+            let scale = self.layout().map_or(1.0, |l| l.scale);
+            self.can_execute(command, &self.0.state.borrow(), scale)
+        };
+        if !allowed {
+            return;
+        }
         match command {
             Command::NextPage => self.go_to(|current, _| current + 1, 0.0),
             Command::PrevPage => self.go_to(|current, _| current - 1, 0.0),
@@ -332,9 +349,7 @@ impl Viewer {
             Command::SearchPrev => self.search_step(false),
             Command::Copy => self.copy(),
             Command::Open => self.choose_file(),
-            Command::Save => {
-                self.save();
-            }
+            Command::Save => self.save(|_, _| {}),
             Command::SaveAs => self.save_as(),
             Command::Help => dialogs::show_help(&self.0.window),
             Command::About => dialogs::show_about(&self.0.window),
@@ -467,22 +482,24 @@ impl Viewer {
                     || state.search.is_some()
             }
             Command::SearchNext | Command::SearchPrev => has_matches,
+            // Not while a file is being written: the result replaces the
+            // document, and the file must not change underneath.
+            Command::Open
+            | Command::Save
+            | Command::SaveAs
+            | Command::RotatePageRight
+            | Command::RotatePageLeft
+            | Command::RotateAllRight
+            | Command::RotateAllLeft => !self.0.saving.get(),
             Command::ScrollDown
             | Command::ScrollUp
             | Command::ScrollLeft
             | Command::ScrollRight
             | Command::ToggleSidebar
             | Command::ZoomFitWidth
-            | Command::RotatePageRight
-            | Command::RotatePageLeft
-            | Command::RotateAllRight
-            | Command::RotateAllLeft
             | Command::Search
             | Command::SelectPage
             | Command::SelectDocument
-            | Command::Open
-            | Command::Save
-            | Command::SaveAs
             | Command::Help
             | Command::About
             | Command::Quit => true,

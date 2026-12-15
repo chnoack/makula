@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -14,6 +15,9 @@ use crate::save;
 use crate::selection::Selection;
 
 /// A folder for display, with the home folder shortened to `~`.
+/// How long writing may take before a "Saving…" toast appears.
+const BUSY_TOAST_DELAY: Duration = Duration::from_millis(500);
+
 fn display_folder(path: &Path) -> String {
     let home = glib::home_dir();
     match path.strip_prefix(&home) {
@@ -25,6 +29,11 @@ fn display_folder(path: &Path) -> String {
 
 impl Viewer {
     pub fn open(&self, file: &gio::File) {
+        if self.0.saving.get() {
+            // The finished save would replace the new document again.
+            self.toast("Please wait until saving is done");
+            return;
+        }
         self.open_with_password(file, None);
     }
 
@@ -85,42 +94,93 @@ impl Viewer {
         entry.grab_focus();
     }
 
-    /// Write unsaved changes into the PDF. Does nothing if there are none.
-    /// Returns `false` if the changes could not be written.
-    pub(super) fn save(&self) -> bool {
-        let (file, name, changes, index, password) = {
+    /// Write unsaved changes into the PDF (nothing if there are none), then
+    /// call `then` with whether there are no unsaved changes left.
+    pub(super) fn save(&self, then: impl FnOnce(&Self, bool) + 'static) {
+        let (file, name, changes, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
-                return true;
+                return then(self, true);
             };
             (
                 doc.file.clone(),
                 doc.name.clone(),
                 doc.changes(),
-                doc.page.index(),
                 doc.password.clone(),
             )
         };
         if changes.is_empty() {
             self.toast("No changes to save");
-            return true;
+            return then(self, true);
         }
         let Some(path) = file.path() else {
             self.toast("Only local files can be saved");
-            return false;
+            return then(self, false);
         };
-        if let Err(message) = save::save_rotations(&path, &changes, password.as_deref()) {
-            self.toast(&format!("Could not save “{name}”: {message}"));
-            return false;
-        }
 
-        // Reload: the rotation now lives in the file itself.
-        match self.reload(&file, password.as_deref(), index) {
-            Ok(()) => self.toast(&format!("Saved “{name}”")),
-            // The changes are on disk; the window is just out of date.
-            Err(message) => self.toast(&format!("Saved, but reloading failed: {message}")),
-        }
-        true
+        let job_password = password.clone();
+        let job = move || save::save_rotations(&path, &changes, job_password.as_deref());
+        self.write_in_background(name.clone(), job, move |viewer, result| {
+            if let Err(message) = result {
+                viewer.toast(&format!("Could not save “{name}”: {message}"));
+                return then(viewer, false);
+            }
+            // Reload: the rotation now lives in the file itself.
+            let index = viewer.current_page().unwrap_or(0);
+            match viewer.reload(&file, password.as_deref(), index) {
+                Ok(()) => viewer.toast(&format!("Saved “{name}”")),
+                // The changes are on disk; the window is just out of date.
+                Err(message) => viewer.toast(&format!("Saved, but reloading failed: {message}")),
+            }
+            then(viewer, true);
+        });
+    }
+
+    /// Run `job`, which writes a file, on a worker thread so a large PDF never
+    /// freezes the window; then `done` gets its result on the main thread.
+    /// Meanwhile the document can still be read, but not changed or replaced.
+    fn write_in_background(
+        &self,
+        name: String,
+        job: impl FnOnce() -> Result<(), String> + Send + 'static,
+        done: impl FnOnce(&Self, Result<(), String>) + 'static,
+    ) {
+        self.0.saving.set(true);
+        self.refresh();
+
+        let weak = self.weak();
+        glib::timeout_add_local_once(BUSY_TOAST_DELAY, move || {
+            if let Some(viewer) = Self::upgrade(&weak)
+                && viewer.0.saving.get()
+            {
+                let toast = adw::Toast::builder()
+                    .title(format!("Saving “{name}”…"))
+                    .timeout(0)
+                    .build();
+                viewer.0.toasts.add_toast(toast.clone());
+                viewer.0.busy_toast.replace(Some(toast));
+            }
+        });
+
+        let weak = self.weak();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(job)
+                .await
+                .unwrap_or_else(|_| Err("the writer crashed".into()));
+            // The window cannot close while saving, so the viewer is alive.
+            let Some(viewer) = Self::upgrade(&weak) else {
+                return;
+            };
+            viewer.0.saving.set(false);
+            if let Some(toast) = viewer.0.busy_toast.take() {
+                toast.dismiss();
+            }
+            done(&viewer, result);
+            viewer.refresh();
+            if viewer.0.close_after_save.take() {
+                viewer.0.window.close();
+            }
+        });
     }
 
     /// Show `file` again after it was written, at page `index`, without
@@ -329,17 +389,12 @@ impl Viewer {
     /// Save the document as `target`; asks first before replacing another
     /// existing file unless `confirmed`.
     fn save_as_to(&self, target: PathBuf, encrypt: Option<String>, confirmed: bool) {
-        let (file, changes, index, password) = {
+        let (file, changes, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
                 return;
             };
-            (
-                doc.file.clone(),
-                doc.changes(),
-                doc.page.index(),
-                doc.password.clone(),
-            )
+            (doc.file.clone(), doc.changes(), doc.password.clone())
         };
         let Some(source) = file.path() else {
             return;
@@ -381,23 +436,32 @@ impl Viewer {
             return;
         }
 
-        if let Err(message) = save::save_as(
-            &source,
-            password.as_deref(),
-            &changes,
-            &target,
-            encrypt.as_deref(),
-        ) {
-            self.toast(&format!("Could not save “{name}”: {message}"));
-            return;
-        }
-        // From now on this window shows the new file.
         let new_file = gio::File::for_path(&target);
-        match self.reload(&new_file, encrypt.as_deref(), index) {
-            Ok(()) if encrypt.is_some() => self.toast(&format!("Saved “{name}”, encrypted")),
-            Ok(()) => self.toast(&format!("Saved “{name}”")),
-            Err(message) => self.toast(&format!("Saved, but opening failed: {message}")),
-        }
+        let job_encrypt = encrypt.clone();
+        let job = move || {
+            save::save_as(
+                &source,
+                password.as_deref(),
+                &changes,
+                &target,
+                job_encrypt.as_deref(),
+            )
+        };
+        self.write_in_background(name.clone(), job, move |viewer, result| {
+            if let Err(message) = result {
+                viewer.toast(&format!("Could not save “{name}”: {message}"));
+                return;
+            }
+            // From now on this window shows the new file.
+            let index = viewer.current_page().unwrap_or(0);
+            match viewer.reload(&new_file, encrypt.as_deref(), index) {
+                Ok(()) if encrypt.is_some() => {
+                    viewer.toast(&format!("Saved “{name}”, encrypted"));
+                }
+                Ok(()) => viewer.toast(&format!("Saved “{name}”")),
+                Err(message) => viewer.toast(&format!("Saved, but opening failed: {message}")),
+            }
+        });
     }
 
     pub(super) fn is_edited(&self) -> bool {
@@ -411,6 +475,11 @@ impl Viewer {
 
     /// Close-request handler: ask before discarding unsaved changes.
     pub(super) fn confirm_close(&self) -> glib::Propagation {
+        if self.0.saving.get() {
+            // Never leave a file half-written: close once saving is done.
+            self.0.close_after_save.set(true);
+            return glib::Propagation::Stop;
+        }
         if self.0.force_close.get() || !self.is_edited() {
             return glib::Propagation::Proceed;
         }
@@ -450,14 +519,18 @@ impl Viewer {
                     return;
                 };
                 viewer.0.prompting.set(false);
-                let close = match response.as_str() {
-                    "save" => viewer.save(),
-                    "discard" => true,
-                    _ => false,
-                };
-                if close {
+                let close = |viewer: &Self| {
                     viewer.0.force_close.set(true);
                     viewer.0.window.close();
+                };
+                match response.as_str() {
+                    "save" => viewer.save(move |viewer, saved| {
+                        if saved {
+                            close(viewer);
+                        }
+                    }),
+                    "discard" => close(&viewer),
+                    _ => {}
                 }
             },
         );

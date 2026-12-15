@@ -110,6 +110,11 @@ added. The new file is first written next to the original and then atomically
 replaces it, keeping its permissions and following symlinks. Read-only files
 are refused. After saving, the document is reloaded at the same page.
 
+Files are written in the background, so even huge PDFs never freeze the
+window: you can keep reading, while rotating, opening and saving wait until
+the file is written (a “Saving…” note appears if that takes a moment).
+Closing or quitting meanwhile waits for the write to finish.
+
 Encrypted PDFs stay encrypted: the appended update is encrypted with the
 file's existing key, so the password needed to open it does not change. The
 password is kept in memory only while the document is open.
