@@ -6,6 +6,10 @@
 
 use poppler::{FindFlags, Page};
 
+/// Searching stops after this many matches, so a query like "e" in a huge
+/// document cannot use up memory; the count then reads "10000+".
+pub const MAX_MATCHES: usize = 10_000;
+
 /// A rectangle in unrotated page coordinates (PDF points, top-left origin):
 /// `(x1, y1, x2, y2)`.
 pub type Rect = (f64, f64, f64, f64);
@@ -52,6 +56,10 @@ pub struct Search {
     pending: std::collections::VecDeque<usize>,
     /// The current match as `(page, index on that page)`.
     pub current: Option<(usize, usize)>,
+    /// Matches found so far.
+    found: usize,
+    /// Stopped early at `MAX_MATCHES`.
+    truncated: bool,
 }
 
 impl Search {
@@ -63,6 +71,8 @@ impl Search {
             pages: vec![None; n_pages],
             pending: (start..n_pages).chain(0..start).collect(),
             current: None,
+            found: 0,
+            truncated: false,
         }
     }
 
@@ -75,9 +85,22 @@ impl Search {
         self.pending.is_empty()
     }
 
+    /// Whether the search stopped at `MAX_MATCHES` before the end.
+    pub fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+
     /// Store a page's matches. Returns `true` if this produced the first
     /// current match (the viewer then jumps to it).
-    pub fn record(&mut self, page: usize, matches: Vec<Match>) -> bool {
+    pub fn record(&mut self, page: usize, mut matches: Vec<Match>) -> bool {
+        let room = MAX_MATCHES - self.found;
+        if matches.len() >= room {
+            // `>=`: at exactly the limit there may be more on later pages.
+            self.truncated = matches.len() > room || !self.pending.is_empty();
+            matches.truncate(room);
+            self.pending.clear();
+        }
+        self.found += matches.len();
         let first = self.current.is_none() && !matches.is_empty();
         if first {
             self.current = Some((page, 0));
@@ -97,7 +120,7 @@ impl Search {
 
     /// Number of matches found so far.
     pub fn total(&self) -> usize {
-        self.pages.iter().flatten().map(Vec::len).sum()
+        self.found
     }
 
     /// 1-based position of the current match among those found so far.
@@ -166,6 +189,40 @@ mod tests {
             s.record(page, vec![m(); n]);
         }
         s
+    }
+
+    #[test]
+    fn stops_at_the_match_limit() {
+        let one = || Match {
+            rects: vec![(0.0, 0.0, 1.0, 1.0)],
+        };
+        let mut s = Search::new("e", 4, 0);
+        let page = |n| (0..n).map(|_| one()).collect::<Vec<_>>();
+        s.next_page();
+        s.record(0, page(MAX_MATCHES - 10));
+        assert!(!s.is_done() && !s.is_truncated());
+        s.next_page();
+        s.record(1, page(25));
+        assert_eq!(s.total(), MAX_MATCHES);
+        assert!(s.is_done() && s.is_truncated());
+        assert_eq!(s.matches_on(1).len(), 10);
+        assert_eq!(s.next_page(), None, "pages 2 and 3 are skipped");
+        // Navigation still works within what was found, wrapping around.
+        s.current = Some((1, 9));
+        assert_eq!(s.step(true, 0), Some((0, 0)));
+    }
+
+    #[test]
+    fn exactly_the_limit_on_the_last_page_is_not_truncated() {
+        let mut s = Search::new("e", 1, 0);
+        s.next_page();
+        let matches = (0..MAX_MATCHES)
+            .map(|_| Match {
+                rects: vec![(0.0, 0.0, 1.0, 1.0)],
+            })
+            .collect();
+        s.record(0, matches);
+        assert!(s.is_done() && !s.is_truncated());
     }
 
     #[test]

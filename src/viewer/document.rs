@@ -4,6 +4,7 @@ use adw::prelude::*;
 use gtk::gio;
 
 use crate::rotation::Rotation;
+use crate::worker::Worker;
 
 pub(super) struct OpenDocument {
     pub(super) file: gio::File,
@@ -17,6 +18,10 @@ pub(super) struct OpenDocument {
     /// The password the document was opened with (encrypted PDFs only),
     /// kept in memory for saving and reloading.
     pub(super) password: Option<String>,
+    /// Renders the page on screen.
+    pub(super) view: Worker,
+    /// Renders thumbnails and searches, so neither holds up the page.
+    pub(super) background: Worker,
 }
 
 pub(super) enum LoadError {
@@ -44,7 +49,11 @@ impl OpenDocument {
         let page = document
             .page(0)
             .ok_or_else(|| LoadError::Failed(format!("“{name}” has no pages")))?;
+        let uri = file.uri().to_string();
+        let owned_password = password.map(str::to_owned);
         Ok(OpenDocument {
+            view: Worker::spawn(uri.clone(), owned_password.clone()),
+            background: Worker::spawn(uri, owned_password),
             file: file.clone(),
             document,
             name,

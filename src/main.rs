@@ -12,6 +12,7 @@ mod selection;
 mod sidebar;
 mod style;
 mod viewer;
+mod worker;
 
 use adw::prelude::*;
 use gtk::gio;

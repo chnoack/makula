@@ -23,7 +23,7 @@ mod navigation;
 
 use canvas::{ClickTracker, Drag};
 use document::OpenDocument;
-use draw::Rendered;
+use draw::{RenderJobs, Rendered};
 
 /// How far the arrow keys scroll a zoomed page, in logical pixels.
 const KEY_SCROLL_STEP: f64 = 64.0;
@@ -62,6 +62,7 @@ struct Inner {
     search_label: gtk::Label,
     state: RefCell<State>,
     rendered: RefCell<Option<Rendered>>,
+    render_jobs: RefCell<RenderJobs>,
     rerender_scheduled: Cell<bool>,
     /// Set once the user chose to close despite unsaved changes.
     force_close: Cell<bool>,
@@ -153,6 +154,7 @@ impl Viewer {
             search_label,
             state: RefCell::default(),
             rendered: RefCell::default(),
+            render_jobs: RefCell::default(),
             rerender_scheduled: Cell::new(false),
             force_render: Cell::new(false),
             force_close: Cell::new(false),
@@ -174,23 +176,22 @@ impl Viewer {
         viewer.setup_keyboard();
         viewer.setup_canvas();
         viewer.setup_drop();
-        viewer.setup_theme();
         viewer.refresh();
 
-        let weak = viewer.weak();
-        viewer
-            .0
-            .window
-            .connect_close_request(move |_| match Self::upgrade(&weak) {
-                Some(viewer) => viewer.confirm_close(),
-                None => glib::Propagation::Proceed,
-            });
-
-        // Widgets only hold weak references to the viewer; this handler owns
-        // the strong one, so the state lives exactly as long as the window.
-        let keep_alive = viewer.clone();
-        viewer.0.window.connect_destroy(move |_| {
-            let _ = &keep_alive;
+        // Widgets and timers only hold weak references to the viewer; this
+        // handler owns the one strong reference and lets go of it once the
+        // window really closes. (The state holds the window, so waiting for
+        // "destroy" would wait forever: each would keep the other alive.)
+        let owner = RefCell::new(Some(viewer.clone()));
+        viewer.0.window.connect_close_request(move |_| {
+            let Some(viewer) = owner.borrow().clone() else {
+                return glib::Propagation::Proceed;
+            };
+            let decision = viewer.confirm_close();
+            if decision == glib::Propagation::Proceed {
+                owner.take();
+            }
+            decision
         });
         viewer
     }
@@ -270,22 +271,6 @@ impl Viewer {
             }
         });
         self.0.toasts.add_controller(target);
-    }
-
-    fn setup_theme(&self) {
-        let manager = adw::StyleManager::default();
-        let apply = {
-            let canvas = self.0.canvas.clone();
-            move |manager: &adw::StyleManager| {
-                if manager.is_dark() {
-                    canvas.add_css_class("dark");
-                } else {
-                    canvas.remove_css_class("dark");
-                }
-            }
-        };
-        apply(&manager);
-        manager.connect_dark_notify(apply);
     }
 
     fn execute(&self, command: Command) {
@@ -436,7 +421,11 @@ impl Viewer {
         ));
 
         let search_status = state.search.as_ref().map(|s| {
-            let more = if s.is_done() { "" } else { "+" };
+            let more = if s.is_done() && !s.is_truncated() {
+                ""
+            } else {
+                "+"
+            };
             match (s.position(), s.total()) {
                 (_, 0) if s.is_done() => "No matches".to_owned(),
                 (_, 0) => "Searching…".to_owned(),

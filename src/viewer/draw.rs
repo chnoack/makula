@@ -7,11 +7,32 @@ use gtk::{cairo, glib};
 
 use super::Viewer;
 use crate::layout::PageLayout;
-use crate::render::{device_scale, render_area};
+use crate::render::device_scale;
 use crate::rotation::Rotation;
+use crate::worker::{Bitmap, Pending, Poll, RenderRequest, Worker};
 
 /// Delay before re-rendering a page at full quality after a resize.
 const RERENDER_DELAY: Duration = Duration::from_millis(120);
+/// How long drawing waits for the worker: long enough for ordinary pages,
+/// so turning pages never flashes white.
+const RENDER_WAIT: Duration = Duration::from_millis(30);
+/// How often a slow render is checked for.
+const RENDER_POLL: Duration = Duration::from_millis(16);
+
+/// The render request the worker is busy with, if any, and the last one that
+/// failed (not retried, or a broken page would be rendered over and over).
+#[derive(Default)]
+pub(super) struct RenderJobs {
+    in_flight: Option<(RenderRequest, Pending<Option<Bitmap>>)>,
+    failed: Option<RenderRequest>,
+}
+
+impl RenderJobs {
+    /// Forget everything about the previous document.
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
 
 /// A rendered part of a page. Only the visible area (plus some slack for
 /// panning) is rendered, so deep zoom levels stay cheap.
@@ -29,6 +50,19 @@ pub(super) struct Rendered {
 }
 
 impl Rendered {
+    fn new(request: RenderRequest, bitmap: Option<Bitmap>) -> Option<Self> {
+        Some(Self {
+            index: request.page,
+            rotation: request.rotation,
+            scale: request.scale,
+            x: request.x,
+            y: request.y,
+            width: request.width,
+            height: request.height,
+            surface: bitmap?.into_surface()?,
+        })
+    }
+
     fn covers(
         &self,
         index: i32,
@@ -92,20 +126,17 @@ impl Viewer {
                 let y = (needed.1 - slack_y).max(0);
                 let w = (needed.2 + slack_x).min(page_px_w) - x;
                 let h = (needed.3 + slack_y).min(page_px_h) - y;
-                match render_area(&doc.page, rotation, scale, x, y, w.max(1), h.max(1)) {
-                    Ok(surface) => {
-                        *rendered = Some(Rendered {
-                            index,
-                            rotation,
-                            scale,
-                            x,
-                            y,
-                            width: w.max(1),
-                            height: h.max(1),
-                            surface,
-                        })
-                    }
-                    Err(err) => eprintln!("makula: failed to render page {}: {err}", index + 1),
+                let request = RenderRequest {
+                    page: index,
+                    rotation,
+                    scale,
+                    x,
+                    y,
+                    width: w.max(1),
+                    height: h.max(1),
+                };
+                if let Some(done) = self.request_render(&doc.view, request) {
+                    *rendered = Some(done);
                 }
             }
         }
@@ -174,6 +205,66 @@ impl Viewer {
                 cr.restore().ok();
             }
         }
+    }
+
+    /// Ask the worker for `request`. Returns the result if it is ready within
+    /// `RENDER_WAIT`; otherwise the page is redrawn once it arrives.
+    fn request_render(&self, worker: &Worker, request: RenderRequest) -> Option<Rendered> {
+        let mut jobs = self.0.render_jobs.borrow_mut();
+        if jobs.in_flight.is_some() || jobs.failed == Some(request) {
+            // Busy (the redraw after it finishes asks again) or hopeless.
+            return None;
+        }
+        let pending = worker.render(request);
+        match pending.poll(RENDER_WAIT) {
+            Poll::Ready(bitmap) => {
+                let rendered = Rendered::new(request, bitmap);
+                if rendered.is_none() {
+                    eprintln!("makula: failed to render page {}", request.page + 1);
+                    jobs.failed = Some(request);
+                }
+                rendered
+            }
+            Poll::Waiting => {
+                jobs.in_flight = Some((request, pending));
+                drop(jobs);
+                self.wait_for_render();
+                None
+            }
+            Poll::Failed => None,
+        }
+    }
+
+    /// Check for the in-flight render until it arrives, then show it.
+    fn wait_for_render(&self) {
+        let weak = self.weak();
+        glib::timeout_add_local(RENDER_POLL, move || {
+            let Some(viewer) = Self::upgrade(&weak) else {
+                return glib::ControlFlow::Break;
+            };
+            let mut jobs = viewer.0.render_jobs.borrow_mut();
+            // Gone when the document was replaced meanwhile.
+            let Some((request, pending)) = jobs.in_flight.take() else {
+                return glib::ControlFlow::Break;
+            };
+            match pending.poll(Duration::ZERO) {
+                Poll::Waiting => {
+                    jobs.in_flight = Some((request, pending));
+                    return glib::ControlFlow::Continue;
+                }
+                Poll::Ready(bitmap) => match Rendered::new(request, bitmap) {
+                    Some(rendered) => {
+                        viewer.0.rendered.replace(Some(rendered));
+                    }
+                    None => jobs.failed = Some(request),
+                },
+                Poll::Failed => jobs.failed = Some(request),
+            }
+            drop(jobs);
+            // Draw the result, or ask for what is needed by now.
+            viewer.0.canvas.queue_draw();
+            glib::ControlFlow::Break
+        });
     }
 
     fn schedule_rerender(&self) {

@@ -8,12 +8,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{cairo, glib};
 
-use crate::render::{device_scale, render_area};
+use crate::render::device_scale;
 use crate::rotation::Rotation;
+use crate::worker::{Bitmap, Pending, Poll, RenderRequest, Worker};
 
 /// The box a thumbnail is fitted into, in logical pixels.
 const THUMB_MAX_W: f64 = 112.0;
@@ -34,15 +36,29 @@ pub fn thumb_size(w: f64, h: f64, rotation: Rotation) -> (i32, i32) {
     )
 }
 
+/// How long one idle slice may wait for the worker.
+const SLICE: Duration = Duration::from_millis(8);
+
 struct Thumb {
     rotation: Rotation,
     width_px: i32,
-    surface: cairo::ImageSurface,
+    /// `None` if the page could not be rendered (shown blank, not retried).
+    surface: Option<cairo::ImageSurface>,
+}
+
+/// The thumbnail the worker is rendering.
+struct ThumbJob {
+    index: u32,
+    rotation: Rotation,
+    width_px: i32,
+    result: Pending<Option<Bitmap>>,
 }
 
 #[derive(Default)]
 struct State {
     document: RefCell<Option<poppler::Document>>,
+    worker: RefCell<Option<Worker>>,
+    in_flight: RefCell<Option<ThumbJob>>,
     rotations: RefCell<Vec<Rotation>>,
     cache: RefCell<HashMap<u32, Thumb>>,
     pending: RefCell<VecDeque<u32>>,
@@ -178,10 +194,18 @@ impl Sidebar {
     }
 
     /// Show the pages of a (new or reloaded) document.
-    pub fn set_document(&self, document: &poppler::Document, rotations: &[Rotation]) {
+    /// Thumbnails are rendered by `worker`, off the UI thread.
+    pub fn set_document(
+        &self,
+        document: &poppler::Document,
+        rotations: &[Rotation],
+        worker: Worker,
+    ) {
         let state = &self.state;
         state.cache.borrow_mut().clear();
         state.pending.borrow_mut().clear();
+        state.in_flight.replace(None);
+        state.worker.replace(Some(worker));
         state.document.replace(Some(document.clone()));
         state.rotations.replace(rotations.to_vec());
 
@@ -262,14 +286,16 @@ fn draw_thumb(
     let cache = state.cache.borrow();
     match cache.get(&index) {
         Some(thumb) if thumb.rotation == rotation && thumb.width_px == width_px => {
-            cr.save().ok();
-            let f = w / thumb.width_px as f64;
-            cr.scale(f, f);
-            if cr.set_source_surface(&thumb.surface, 0.0, 0.0).is_ok() {
-                cr.source().set_filter(cairo::Filter::Good);
-                cr.paint().ok();
+            if let Some(surface) = &thumb.surface {
+                cr.save().ok();
+                let f = w / f64::from(thumb.width_px);
+                cr.scale(f, f);
+                if cr.set_source_surface(surface, 0.0, 0.0).is_ok() {
+                    cr.source().set_filter(cairo::Filter::Good);
+                    cr.paint().ok();
+                }
+                cr.restore().ok();
             }
-            cr.restore().ok();
         }
         _ => {
             drop(cache);
@@ -286,7 +312,12 @@ fn draw_thumb(
 fn request_render(state: &Rc<State>, index: u32) {
     {
         let mut pending = state.pending.borrow_mut();
-        if !pending.contains(&index) {
+        let busy = state
+            .in_flight
+            .borrow()
+            .as_ref()
+            .is_some_and(|job| job.index == index);
+        if !busy && !pending.contains(&index) {
             pending.push_back(index);
         }
     }
@@ -298,21 +329,47 @@ fn request_render(state: &Rc<State>, index: u32) {
         let Some(state) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        render_next(&state);
-        if state.pending.borrow().is_empty() {
+        if render_slice(&state) {
+            glib::ControlFlow::Continue
+        } else {
             state.idle_scheduled.set(false);
             glib::ControlFlow::Break
-        } else {
-            glib::ControlFlow::Continue
         }
     });
 }
 
-/// Render one pending thumbnail that is still on screen.
-fn render_next(state: &State) {
+/// Hand pending thumbnails to the worker one at a time and collect them,
+/// for at most `SLICE`. Returns whether work is left.
+fn render_slice(state: &State) -> bool {
+    let started = Instant::now();
+    loop {
+        if state.in_flight.borrow().is_none() && !start_next(state) {
+            return false; // nothing left on screen to render
+        }
+        let job = state.in_flight.take().expect("started above");
+        match job.result.poll(SLICE.saturating_sub(started.elapsed())) {
+            Poll::Waiting => {
+                state.in_flight.replace(Some(job));
+                return true;
+            }
+            Poll::Ready(bitmap) => finish(state, &job, bitmap),
+            Poll::Failed => finish(state, &job, None),
+        }
+        if started.elapsed() >= SLICE {
+            return true;
+        }
+    }
+}
+
+/// Send the next pending thumbnail that is still on screen to the worker.
+fn start_next(state: &State) -> bool {
+    let worker = state.worker.borrow();
+    let Some(worker) = worker.as_ref() else {
+        return false;
+    };
     loop {
         let Some(index) = state.pending.borrow_mut().pop_front() else {
-            return;
+            return false;
         };
         let Some(area) = state
             .bound
@@ -322,42 +379,58 @@ fn render_next(state: &State) {
         else {
             continue; // scrolled away in the meantime
         };
-        let Some(page) = state
-            .document
-            .borrow()
-            .as_ref()
-            .and_then(|d| d.page(index as i32))
-        else {
+        let Some((pw, ph)) = state.page_size(index) else {
             continue;
         };
-
         let rotation = state.rotation(index);
-        let (pw, ph) = page.size();
         // Render for the widget's actual size, so the drawn thumbnail always
         // matches what the draw function expects (no re-render loops).
         let ds = device_scale(&area);
-        let width_px = (area.content_width() as f64 * ds).round().max(1.0) as i32;
-        let height_px = (area.content_height() as f64 * ds).round().max(1.0) as i32;
+        let width_px = (f64::from(area.content_width()) * ds).round().max(1.0) as i32;
+        let height_px = (f64::from(area.content_height()) * ds).round().max(1.0) as i32;
         let (rw, _) = rotation.size(pw, ph);
-        let scale = width_px as f64 / rw;
+        let request = RenderRequest {
+            page: index as i32,
+            rotation,
+            scale: f64::from(width_px) / rw,
+            x: 0,
+            y: 0,
+            width: width_px,
+            height: height_px,
+        };
+        state.in_flight.replace(Some(ThumbJob {
+            index,
+            rotation,
+            width_px,
+            result: worker.render(request),
+        }));
+        return true;
+    }
+}
 
-        if let Ok(surface) = render_area(&page, rotation, scale, 0, 0, width_px, height_px) {
-            let mut cache = state.cache.borrow_mut();
-            if cache.len() >= CACHE_LIMIT {
-                let bound = state.bound.borrow();
-                cache.retain(|i, _| bound.contains_key(i));
-            }
-            cache.insert(
-                index,
-                Thumb {
-                    rotation,
-                    width_px,
-                    surface,
-                },
-            );
+fn finish(state: &State, job: &ThumbJob, bitmap: Option<Bitmap>) {
+    {
+        let mut cache = state.cache.borrow_mut();
+        if cache.len() >= CACHE_LIMIT {
+            let bound = state.bound.borrow();
+            cache.retain(|i, _| bound.contains_key(i));
         }
+        cache.insert(
+            job.index,
+            Thumb {
+                rotation: job.rotation,
+                width_px: job.width_px,
+                surface: bitmap.and_then(Bitmap::into_surface),
+            },
+        );
+    }
+    if let Some(area) = state
+        .bound
+        .borrow()
+        .get(&job.index)
+        .and_then(glib::WeakRef::upgrade)
+    {
         area.queue_draw();
-        return;
     }
 }
 

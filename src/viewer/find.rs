@@ -1,12 +1,16 @@
 //! The search bar and incremental text search.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use super::{State, Viewer};
-use crate::search::{self, Search};
+use crate::search::{Match, Search};
+use crate::worker::{Pending, Poll};
+
+/// How long one idle slice may wait for search results.
+const SLICE: Duration = Duration::from_millis(8);
 
 impl Viewer {
     pub(super) fn setup_search(&self) {
@@ -123,16 +127,47 @@ impl Viewer {
         self.update_view();
         let Some(generation) = generation else { return };
 
-        // Search page by page in idle time, a few milliseconds per slice.
+        // Search page by page on the background worker, collecting results
+        // in idle time for at most `SLICE` at once: a page that keeps Poppler
+        // busy slows the search down, but never freezes the window.
         let weak = self.weak();
+        let mut in_flight: Option<(usize, Pending<Vec<Match>>)> = None;
         glib::idle_add_local(move || {
             let Some(viewer) = Self::upgrade(&weak) else {
                 return glib::ControlFlow::Break;
             };
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             let mut redraw = false;
             let mut jump = false;
             let done = loop {
+                if in_flight.is_none() {
+                    let mut state = viewer.0.state.borrow_mut();
+                    let State {
+                        doc,
+                        search,
+                        search_generation,
+                        ..
+                    } = &mut *state;
+                    let (Some(doc), Some(search)) = (doc.as_ref(), search.as_mut()) else {
+                        break true;
+                    };
+                    if *search_generation != generation {
+                        break true;
+                    }
+                    let Some(index) = search.next_page() else {
+                        break true;
+                    };
+                    in_flight = Some((index, doc.background.find(index as i32, &search.query)));
+                }
+                let (index, pending) = in_flight.take().expect("set above");
+                let matches = match pending.poll(SLICE.saturating_sub(started.elapsed())) {
+                    Poll::Ready(matches) => matches,
+                    Poll::Waiting => {
+                        in_flight = Some((index, pending));
+                        break false;
+                    }
+                    Poll::Failed => Vec::new(),
+                };
                 let mut state = viewer.0.state.borrow_mut();
                 let State {
                     doc,
@@ -146,20 +181,12 @@ impl Viewer {
                 if *search_generation != generation {
                     break true;
                 }
-                let Some(index) = search.next_page() else {
-                    break true;
-                };
-                let matches = doc
-                    .document
-                    .page(index as i32)
-                    .map(|page| search::find_on_page(&page, &search.query))
-                    .unwrap_or_default();
                 jump |= search.record(index, matches);
                 redraw |= index == doc.page.index() as usize;
                 if search.is_done() {
                     break true;
                 }
-                if started.elapsed() > Duration::from_millis(8) {
+                if started.elapsed() >= SLICE {
                     break false;
                 }
             };

@@ -203,7 +203,9 @@ impl Viewer {
     /// Show `doc`. Selection and search matches are dropped: they belong to
     /// the previous document, or its old page orientation.
     fn set_document(&self, doc: OpenDocument) {
-        self.0.sidebar.set_document(&doc.document, &doc.rotations);
+        self.0
+            .sidebar
+            .set_document(&doc.document, &doc.rotations, doc.background.clone());
         {
             let mut state = self.0.state.borrow_mut();
             state.doc = Some(doc);
@@ -213,6 +215,7 @@ impl Viewer {
             state.search_generation += 1;
         }
         self.0.rendered.replace(None);
+        self.0.render_jobs.borrow_mut().reset();
         self.update_view();
     }
 

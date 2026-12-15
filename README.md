@@ -24,7 +24,8 @@ Built with GTK 4, libadwaita and Poppler.
   `Shift+Enter` or, after closing the field, `n` / `N` jump to the next /
   previous match, turning pages and panning zoomed pages as needed. Smart
   case like vim: a query with a capital letter is case-sensitive. Long
-  documents are searched in the background, starting at the current page
+  documents are searched in the background, starting at the current page.
+  The search stops after 10,000 matches (shown as “1 of 10000+”)
 - **Zoom**: `+` / `-` step from 10 % to 800 %, `0` fits the page again,
   `F` toggles fit-to-width (the page fills the window horizontally and is
   scrolled vertically);
@@ -161,6 +162,9 @@ cargo deny check
 
 PDF parsing and rendering happen in the system's Poppler library, so keeping
 the system packages up to date matters as much as the Rust dependencies.
+Pages, thumbnails and search run on worker threads with their own Poppler
+instances, so a hostile PDF (a “PDF bomb” that takes seconds to render) slows
+down only that page and never freezes the window.
 
 To install locally:
 
@@ -186,6 +190,7 @@ src/
 ├── layout.rs     zoom steps, page placement and coordinate conversion
 ├── rotation.rs   90° page rotation maths
 ├── render.rs     page rendering (shared by page view and thumbnails)
+├── worker.rs     rendering and search threads with their own Poppler instance
 ├── sidebar.rs    page thumbnail sidebar
 ├── selection.rs  selection model and text extraction (Poppler)
 ├── search.rs     text search and match navigation

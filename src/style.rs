@@ -7,8 +7,10 @@ const CSS: &str = r#"
 .makula-canvas {
     background-color: #e6e6e6;
 }
-.makula-canvas.dark {
-    background-color: #262626;
+@media (prefers-color-scheme: dark) {
+    .makula-canvas {
+        background-color: #262626;
+    }
 }
 
 /* ---- thumbnail sidebar ------------------------------------------- */
