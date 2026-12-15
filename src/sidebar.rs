@@ -205,7 +205,12 @@ impl Sidebar {
         // Resize and redraw the visible thumbnails of the changed pages;
         // the others pick up their rotation when they are bound.
         for index in changed {
-            let area = self.state.bound.borrow().get(&index).and_then(|w| w.upgrade());
+            let area = self
+                .state
+                .bound
+                .borrow()
+                .get(&index)
+                .and_then(|w| w.upgrade());
             if let (Some(area), Some((pw, ph))) = (area, self.state.page_size(index)) {
                 let (w, h) = thumb_size(pw, ph, rotations[index as usize]);
                 area.set_content_width(w);

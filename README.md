@@ -16,6 +16,12 @@ Built with GTK 4, libadwaita and Poppler.
 - **Thumbnail sidebar** like Preview's (`m`): click a thumbnail to go to
   that page; while it is open, `↑` / `↓` move page by page. Thumbnails are
   rendered lazily in the background, only for the pages on screen
+- **Text search** (`/`): matches are found as you type and highlighted
+  (yellow, the current one orange) with a “3 of 17” count; `Enter` /
+  `Shift+Enter` or, after closing the field, `n` / `N` jump to the next /
+  previous match, turning pages and panning zoomed pages as needed. Smart
+  case like vim: a query with a capital letter is case-sensitive. Long
+  documents are searched in the background, starting at the current page
 - **Zoom**: `+` / `-` step from 10 % to 800 %, `0` fits the page again;
   header buttons, Ctrl+scroll and touchpad pinch work too. Zoomed pages can
   be panned with the arrow keys, the scroll wheel or the touchpad. The header
@@ -46,6 +52,8 @@ Built with GTK 4, libadwaita and Poppler.
 | `←` `→`                   | Scroll a zoomed page sideways; turn pages when the page fits |
 | `Home` / `End`, `g` / `G` | First / last page                                            |
 | `m`                       | Show / hide the page thumbnails                              |
+| `/`                       | Search; `Enter` / `Shift+Enter` for next / previous match    |
+| `n` / `N`                 | Next / previous search match                                 |
 | `+` / `-`                 | Zoom in / out (also `=`, keypad `+` `-`, `Ctrl++`, `Ctrl+-`) |
 | `0`                       | Fit the page to the window (also `Ctrl+0`)                   |
 | `r` / `l`                 | Rotate the current page 90° right / left                     |
@@ -53,7 +61,7 @@ Built with GTK 4, libadwaita and Poppler.
 | `v`                       | Select the text of the current page                          |
 | `V`                       | Select the text of the whole document (also `Ctrl+A`)        |
 | `y`                       | Copy the selection (also `Ctrl+C`)                           |
-| `Esc`                     | Close the thumbnails; otherwise clear the selection          |
+| `Esc`                     | Close the search field, then the thumbnails; then clear the selection and search highlights |
 | `o`                       | Open a document (also `Ctrl+O`)                              |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
 | `?`                       | Navigation and shortcut help                                 |
@@ -98,6 +106,7 @@ are refused. After saving, the document is reloaded at the same page.
 ## Limitations
 
 - Password-protected PDFs cannot be opened.
+- Search does not find phrases that are split across a line break.
 - Only local files can be saved.
 - On Wayland, copied text is owned by Makula: without a clipboard manager it
   is no longer available after Makula quits.
@@ -137,6 +146,7 @@ src/
 ├── render.rs     page rendering (shared by page view and thumbnails)
 ├── sidebar.rs    page thumbnail sidebar
 ├── selection.rs  selection model and text extraction (Poppler)
+├── search.rs     text search and match navigation
 ├── save.rs       writing changes back into the PDF (lopdf, incremental update)
 ├── footer.rs     ratatui-style shortcut footer
 ├── dialogs.rs    help and about dialogs

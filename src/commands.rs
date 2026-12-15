@@ -23,6 +23,9 @@ pub enum Command {
     RotatePageLeft,
     RotateAllRight,
     RotateAllLeft,
+    Search,
+    SearchNext,
+    SearchPrev,
     SelectPage,
     SelectDocument,
     Copy,
@@ -39,13 +42,15 @@ pub enum Group {
     Navigation,
     Zoom,
     Rotation,
+    Search,
     Selection,
     Application,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [
+    pub const ALL: [Group; 6] = [
         Group::Navigation,
+        Group::Search,
         Group::Zoom,
         Group::Rotation,
         Group::Selection,
@@ -59,6 +64,7 @@ impl Group {
             Group::Navigation => "Navigation",
             Group::Zoom => "Zoom",
             Group::Rotation => "Rotation",
+            Group::Search => "Search",
             Group::Selection => "Selection",
             Group::Application => "Application",
         }
@@ -208,6 +214,30 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: None,
     },
     CommandInfo {
+        command: Command::Search,
+        action: "search",
+        group: Group::Search,
+        description: "Search the document (smart case: capitals make it case-sensitive)",
+        keys: &["/"],
+        footer: Some(("/", "Search")),
+    },
+    CommandInfo {
+        command: Command::SearchNext,
+        action: "search-next",
+        group: Group::Search,
+        description: "Next match",
+        keys: &["n", "Enter in the search field"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::SearchPrev,
+        action: "search-prev",
+        group: Group::Search,
+        description: "Previous match",
+        keys: &["N", "Shift+Enter in the search field"],
+        footer: None,
+    },
+    CommandInfo {
         command: Command::SelectPage,
         action: "select-page",
         group: Group::Selection,
@@ -235,7 +265,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::ClearSelection,
         action: "clear-selection",
         group: Group::Selection,
-        description: "Close the thumbnails, or clear the selection",
+        description: "Close search / thumbnails, then clear selection and search highlights",
         keys: &["Esc"],
         footer: Some(("Esc", "Unselect")),
     },
@@ -323,6 +353,9 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Left | Key::KP_Left => Some(ScrollLeft),
         Key::Right | Key::KP_Right => Some(ScrollRight),
         Key::m => Some(ToggleSidebar),
+        Key::slash | Key::KP_Divide => Some(Search),
+        Key::n => Some(SearchNext),
+        Key::N => Some(SearchPrev),
         Key::r => Some(RotatePageRight),
         Key::l => Some(RotatePageLeft),
         Key::R => Some(RotateAllRight),
@@ -371,6 +404,11 @@ mod tests {
         assert_eq!(for_key(Key::i, none), Some(Command::About));
         assert_eq!(for_key(Key::s, none), Some(Command::Save));
         assert_eq!(for_key(Key::m, none), Some(Command::ToggleSidebar));
+        assert_eq!(for_key(Key::slash, none), Some(Command::Search));
+        // "/" is Shift+7 on German layouts.
+        assert_eq!(for_key(Key::slash, M::SHIFT_MASK), Some(Command::Search));
+        assert_eq!(for_key(Key::n, none), Some(Command::SearchNext));
+        assert_eq!(for_key(Key::N, M::SHIFT_MASK), Some(Command::SearchPrev));
         assert_eq!(for_key(Key::s, M::CONTROL_MASK), Some(Command::Save));
     }
 
@@ -429,6 +467,9 @@ mod tests {
             Command::RotatePageLeft,
             Command::RotateAllRight,
             Command::RotateAllLeft,
+            Command::Search,
+            Command::SearchNext,
+            Command::SearchPrev,
             Command::SelectPage,
             Command::SelectDocument,
             Command::Copy,

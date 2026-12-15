@@ -39,6 +39,12 @@ impl Rotation {
         }
     }
 
+    /// Page point → rotated (on-screen) point, for a `w` × `h` page.
+    pub fn apply(self, px: f64, py: f64, w: f64, h: f64) -> (f64, f64) {
+        let (xx, yx, xy, yy, x0, y0) = self.matrix(w, h);
+        (xx * px + xy * py + x0, yx * px + yy * py + y0)
+    }
+
     /// Affine transform page → rotated space for a `w` × `h` page, as cairo
     /// matrix components `(xx, yx, xy, yy, x0, y0)`.
     pub fn matrix(self, w: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
@@ -102,6 +108,13 @@ mod tests {
             }
             r = r.turned(true);
         }
+    }
+
+    #[test]
+    fn apply_inverts_to_page() {
+        let r = Rotation::default().turned(false);
+        let (rx, ry) = r.apply(100.0, 200.0, 600.0, 800.0);
+        assert_eq!(r.to_page(rx, ry, 600.0, 800.0), (100.0, 200.0));
     }
 
     #[test]

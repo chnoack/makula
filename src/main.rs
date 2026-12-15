@@ -7,6 +7,7 @@ mod layout;
 mod render;
 mod rotation;
 mod save;
+mod search;
 mod selection;
 mod sidebar;
 mod style;

@@ -14,6 +14,7 @@ use crate::layout::{self, PageLayout, Zoom};
 use crate::render::render_area;
 use crate::rotation::Rotation;
 use crate::save;
+use crate::search::{self, Search};
 use crate::selection::{Granularity, Selection};
 use crate::sidebar::Sidebar;
 
@@ -178,6 +179,9 @@ struct State {
     pan: (f64, f64),
     pointer: Option<(f64, f64)>,
     pinch_start: f64,
+    search: Option<Search>,
+    /// Bumped whenever a search starts or stops, to cancel stale workers.
+    search_generation: u64,
 }
 
 struct Inner {
@@ -190,6 +194,9 @@ struct Inner {
     footer: Footer,
     split: adw::OverlaySplitView,
     sidebar: Sidebar,
+    search_bar: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
+    search_label: gtk::Label,
     state: RefCell<State>,
     rendered: RefCell<Option<Rendered>>,
     rerender_scheduled: Cell<bool>,
@@ -303,6 +310,43 @@ impl Viewer {
             .transition_type(gtk::StackTransitionType::Crossfade)
             .build();
         stack.add_named(&empty, Some("empty"));
+        // ---- search bar ----------------------------------------------------
+        let search_entry = gtk::SearchEntry::builder()
+            .placeholder_text("Search")
+            .hexpand(true)
+            .build();
+        let search_label = gtk::Label::builder()
+            .css_classes(["dim-label", "numeric"])
+            .build();
+        let search_prev = gtk::Button::builder()
+            .icon_name("go-up-symbolic")
+            .action_name("win.search-prev")
+            .tooltip_text("Previous Match (N)")
+            .build();
+        let search_next = gtk::Button::builder()
+            .icon_name("go-down-symbolic")
+            .action_name("win.search-next")
+            .tooltip_text("Next Match (n)")
+            .build();
+        let search_nav = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        search_nav.add_css_class("linked");
+        search_nav.append(&search_prev);
+        search_nav.append(&search_next);
+        let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        search_row.append(&search_entry);
+        search_row.append(&search_label);
+        search_row.append(&search_nav);
+        let search_bar = gtk::SearchBar::builder()
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(560)
+                    .child(&search_row)
+                    .build(),
+            )
+            .show_close_button(true)
+            .build();
+        search_bar.connect_entry(&search_entry);
+
         let sidebar = Sidebar::new();
         let split = adw::OverlaySplitView::builder()
             .sidebar(&sidebar.widget)
@@ -322,6 +366,7 @@ impl Viewer {
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
+        toolbar.add_top_bar(&search_bar);
         toolbar.add_bottom_bar(&footer.widget);
         toolbar.set_content(Some(&toasts));
 
@@ -370,6 +415,9 @@ impl Viewer {
             footer,
             split,
             sidebar,
+            search_bar,
+            search_entry,
+            search_label,
             state: RefCell::default(),
             rendered: RefCell::default(),
             rerender_scheduled: Cell::new(false),
@@ -385,6 +433,7 @@ impl Viewer {
             }
         });
 
+        viewer.setup_search();
         viewer.setup_actions();
         viewer.setup_keyboard();
         viewer.setup_canvas();
@@ -448,7 +497,13 @@ impl Viewer {
             let Some(viewer) = Self::upgrade(&weak) else {
                 return glib::Propagation::Proceed;
             };
-            if viewer.0.window.visible_dialog().is_some() || viewer.0.context_menu.is_visible() {
+            // Typing in the search field: let the field have the keys.
+            let in_search = GtkWindowExt::focus(&viewer.0.window)
+                .is_some_and(|w: gtk::Widget| w.is_ancestor(&viewer.0.search_bar));
+            if in_search
+                || viewer.0.window.visible_dialog().is_some()
+                || viewer.0.context_menu.is_visible()
+            {
                 return glib::Propagation::Proceed;
             }
             match commands::for_key(key, state) {
@@ -592,6 +647,230 @@ impl Viewer {
         self.0.toasts.add_controller(target);
     }
 
+    fn setup_search(&self) {
+        let entry = &self.0.search_entry;
+
+        let weak = self.weak();
+        entry.connect_search_changed(move |entry| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.start_search(&entry.text());
+            }
+        });
+        let weak = self.weak();
+        entry.connect_activate(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.search_step(true);
+            }
+        });
+        let weak = self.weak();
+        entry.connect_next_match(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.search_step(true);
+            }
+        });
+        let weak = self.weak();
+        entry.connect_previous_match(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.search_step(false);
+            }
+        });
+        let weak = self.weak();
+        entry.connect_stop_search(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.close_search_bar();
+            }
+        });
+
+        // Shift+Enter: previous match.
+        let keys = gtk::EventControllerKey::new();
+        let weak = self.weak();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+            if enter
+                && state.contains(gdk::ModifierType::SHIFT_MASK)
+                && let Some(viewer) = Self::upgrade(&weak)
+            {
+                viewer.search_step(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        entry.add_controller(keys);
+
+        // Closed with its close button: give the keyboard back to the page.
+        let weak = self.weak();
+        self.0
+            .search_bar
+            .connect_search_mode_enabled_notify(move |bar| {
+                if !bar.is_search_mode()
+                    && let Some(viewer) = Self::upgrade(&weak)
+                {
+                    viewer.0.canvas.grab_focus();
+                    viewer.refresh();
+                }
+            });
+    }
+
+    fn open_search_bar(&self) {
+        // Show the previous query again, so Enter continues where n/N left off.
+        let query = self.0.state.borrow().search.as_ref().map(|s| s.query.clone());
+        self.0.search_bar.set_search_mode(true);
+        if let Some(query) = query {
+            self.0.search_entry.set_text(&query);
+        }
+        self.0.search_entry.grab_focus();
+        self.0.search_entry.select_region(0, -1);
+        self.refresh();
+    }
+
+    fn close_search_bar(&self) {
+        self.0.search_bar.set_search_mode(false);
+        self.0.canvas.grab_focus();
+        self.refresh();
+    }
+
+    /// Start (or restart) searching for `query`; an empty query stops.
+    fn start_search(&self, query: &str) {
+        // GtkSearchBar empties the field when it closes; keep the matches
+        // then, so n / N go on working.
+        if query.is_empty() && !self.0.search_bar.is_search_mode() {
+            return;
+        }
+        let generation = {
+            let mut state = self.0.state.borrow_mut();
+            if state.search.as_ref().is_some_and(|s| s.query == query) {
+                return;
+            }
+            state.search_generation += 1;
+            state.search = match state.doc.as_ref() {
+                Some(doc) if !query.is_empty() => Some(Search::new(
+                    query,
+                    doc.n_pages as usize,
+                    doc.page.index() as usize,
+                )),
+                _ => None,
+            };
+            state.search.is_some().then_some(state.search_generation)
+        };
+        self.refresh();
+        self.0.canvas.queue_draw();
+        let Some(generation) = generation else { return };
+
+        // Search page by page in idle time, a few milliseconds per slice.
+        let weak = self.weak();
+        glib::idle_add_local(move || {
+            let Some(viewer) = Self::upgrade(&weak) else {
+                return glib::ControlFlow::Break;
+            };
+            let started = std::time::Instant::now();
+            let mut redraw = false;
+            let mut jump = false;
+            let done = loop {
+                let mut state = viewer.0.state.borrow_mut();
+                let State {
+                    doc,
+                    search,
+                    search_generation,
+                    ..
+                } = &mut *state;
+                let (Some(doc), Some(search)) = (doc.as_ref(), search.as_mut()) else {
+                    break true;
+                };
+                if *search_generation != generation {
+                    break true;
+                }
+                let Some(index) = search.next_page() else {
+                    break true;
+                };
+                let matches = doc
+                    .document
+                    .page(index as i32)
+                    .map(|page| search::find_on_page(&page, &search.query))
+                    .unwrap_or_default();
+                jump |= search.record(index, matches);
+                redraw |= index == doc.page.index() as usize;
+                if search.is_done() {
+                    break true;
+                }
+                if started.elapsed() > Duration::from_millis(8) {
+                    break false;
+                }
+            };
+            if jump {
+                viewer.show_current_match();
+            } else {
+                viewer.refresh();
+                if redraw {
+                    viewer.0.canvas.queue_draw();
+                }
+            }
+            if done {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// Stop searching and remove the highlights.
+    fn clear_search(&self) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            state.search = None;
+            state.search_generation += 1;
+        }
+        self.0.search_entry.set_text("");
+        self.refresh();
+        self.0.canvas.queue_draw();
+    }
+
+    fn search_step(&self, forward: bool) {
+        let moved = {
+            let mut state = self.0.state.borrow_mut();
+            let current = state.doc.as_ref().map_or(0, |d| d.page.index() as usize);
+            state
+                .search
+                .as_mut()
+                .and_then(|s| s.step(forward, current))
+                .is_some()
+        };
+        if moved {
+            self.show_current_match();
+        }
+    }
+
+    /// Turn to the current match and, on a zoomed page, pan it into view.
+    fn show_current_match(&self) {
+        let target = {
+            let state = self.0.state.borrow();
+            state.search.as_ref().and_then(|s| {
+                let (page, index) = s.current?;
+                let (x1, y1, x2, y2) = *s.matches_on(page).get(index)?.rects.first()?;
+                Some((page as i32, ((x1 + x2) / 2.0, (y1 + y2) / 2.0)))
+            })
+        };
+        let Some((page, (cx, cy))) = target else {
+            return;
+        };
+        self.go_to(|_, _| page, 0.0);
+
+        if let Some(layout) = self.layout() {
+            let mut state = self.0.state.borrow_mut();
+            if let Some(doc) = state.doc.as_ref()
+                && (layout.max_pan_x > 0.0 || layout.max_pan_y > 0.0)
+            {
+                let (w, h) = doc.page.size();
+                let (rx, ry) = doc.rotation().apply(cx, cy, w, h);
+                state.pan = (
+                    rx * layout.scale - self.0.canvas.width() as f64 / 2.0,
+                    ry * layout.scale - self.0.canvas.height() as f64 / 2.0,
+                );
+            }
+        }
+        self.refresh();
+        self.0.canvas.queue_draw();
+    }
+
     fn setup_theme(&self) {
         let manager = adw::StyleManager::default();
         let apply = {
@@ -617,6 +896,8 @@ impl Viewer {
                     let mut state = self.0.state.borrow_mut();
                     state.doc = Some(doc);
                     state.selection = Selection::None;
+                    state.search = None;
+                    state.search_generation += 1;
                     state.drag = None;
                     state.zoom = Zoom::Fit;
                     state.pan = (0.0, 0.0);
@@ -671,6 +952,9 @@ impl Viewer {
                 // Selections are stored in the old page orientation.
                 state.selection = Selection::None;
                 state.drag = None;
+                // Match positions belong to the old page orientation.
+                state.search = None;
+                state.search_generation += 1;
             }
             Err(message) => {
                 // The changes are on disk; the window is just out of date.
@@ -812,8 +1096,19 @@ impl Viewer {
             }
             Command::SelectDocument => self.set_selection(Selection::Document),
             // Esc closes the thumbnails first, then clears the selection.
+            Command::ClearSelection if self.0.search_bar.is_search_mode() => {
+                self.close_search_bar()
+            }
             Command::ClearSelection if self.0.split.shows_sidebar() => self.show_sidebar(false),
-            Command::ClearSelection => self.set_selection(Selection::None),
+            Command::ClearSelection => {
+                self.set_selection(Selection::None);
+                if self.0.state.borrow().search.is_some() {
+                    self.clear_search();
+                }
+            }
+            Command::Search => self.open_search_bar(),
+            Command::SearchNext => self.search_step(true),
+            Command::SearchPrev => self.search_step(false),
             Command::Copy => self.copy(),
             Command::Open => self.choose_file(),
             Command::Save => {
@@ -1153,14 +1448,38 @@ impl Viewer {
                 enable("select-page", true);
                 enable("select-document", true);
                 enable("copy", has_selection);
+                let search_status = state.search.as_ref().map(|s| {
+                    let more = if s.is_done() { "" } else { "+" };
+                    match (s.position(), s.total()) {
+                        (_, 0) if s.is_done() => "No matches".to_owned(),
+                        (_, 0) => "Searching…".to_owned(),
+                        (Some(pos), total) => format!("{pos} of {total}{more}"),
+                        (None, total) => format!("{total}{more} matches"),
+                    }
+                });
+                let has_matches = state.search.as_ref().is_some_and(|s| s.total() > 0);
+                self.0
+                    .search_label
+                    .set_label(search_status.as_deref().unwrap_or(""));
                 enable(
                     "clear-selection",
-                    has_selection || self.0.split.shows_sidebar(),
+                    has_selection
+                        || self.0.split.shows_sidebar()
+                        || self.0.search_bar.is_search_mode()
+                        || state.search.is_some(),
                 );
                 enable("toggle-sidebar", true);
-                self.0
-                    .footer
-                    .set_status(&state.selection.describe(doc.n_pages));
+                enable("search", true);
+                enable("search-next", has_matches);
+                enable("search-prev", has_matches);
+                let status = match (&search_status, has_selection) {
+                    (Some(found), false) => format!(
+                        "“{}”: {found}",
+                        state.search.as_ref().map_or("", |s| s.query.as_str())
+                    ),
+                    _ => state.selection.describe(doc.n_pages),
+                };
+                self.0.footer.set_status(&status);
             }
             None => {
                 self.0.title.set_title(crate::APP_NAME);
@@ -1187,6 +1506,9 @@ impl Viewer {
                     "rotate-all-left",
                     "save",
                     "toggle-sidebar",
+                    "search",
+                    "search-next",
+                    "search-prev",
                 ] {
                     enable(name, false);
                 }
@@ -1389,6 +1711,34 @@ impl Viewer {
             }
             cr.fill().ok();
             cr.restore().ok();
+        }
+
+        // ---- search matches: yellow, the current one orange ----
+        if let Some(search) = state.search.as_ref() {
+            let page_index = index as usize;
+            let matches = search.matches_on(page_index);
+            if !matches.is_empty() {
+                let (w, h) = doc.page.size();
+                let (xx, yx, xy, yy, x0, y0) = rotation.matrix(w, h);
+                cr.save().ok();
+                cr.translate(layout.x, layout.y);
+                cr.scale(layout.scale, layout.scale);
+                cr.transform(cairo::Matrix::new(xx, yx, xy, yy, x0, y0));
+                cr.set_operator(cairo::Operator::Multiply);
+                for (i, m) in matches.iter().enumerate() {
+                    if search.current == Some((page_index, i)) {
+                        cr.set_source_rgb(1.0, 0.62, 0.15);
+                    } else {
+                        cr.set_source_rgb(1.0, 0.93, 0.35);
+                    }
+                    for &(x1, y1, x2, y2) in &m.rects {
+                        // A little padding, like a highlighter pen.
+                        cr.rectangle(x1 - 1.0, y1 - 1.0, x2 - x1 + 2.0, y2 - y1 + 2.0);
+                    }
+                    cr.fill().ok();
+                }
+                cr.restore().ok();
+            }
         }
     }
 
