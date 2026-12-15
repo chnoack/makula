@@ -1,0 +1,24 @@
+[package]
+name = "makula"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "A clean, native PDF previewer for Linux (Wayland / niri)"
+license = "MIT"
+authors = ["chnoack"]
+repository = "https://github.com/chnoack/makula"
+readme = "README.md"
+keywords = ["pdf", "viewer", "gtk4", "wayland"]
+categories = ["gui"]
+
+[dependencies]
+adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
+gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }
+poppler = { version = "0.26", package = "poppler-rs", features = ["v25_10"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[dev-dependencies]
+cairo-rs = { version = "0.22", features = ["pdf"] }

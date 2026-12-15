@@ -1,0 +1,62 @@
+//! Application stylesheet.
+
+use gtk::gdk;
+
+const CSS: &str = r#"
+/* ---- Canvas -------------------------------------------------------- */
+.makula-canvas {
+    background-color: #e6e6e6;
+}
+.makula-canvas.dark {
+    background-color: #262626;
+}
+
+/* ---- ratatui-style footer ----------------------------------------- */
+.makula-footer {
+    background-color: alpha(@window_fg_color, 0.04);
+    border-top: 1px solid alpha(@window_fg_color, 0.10);
+    padding: 2px 6px;
+    font-family: monospace;
+    font-size: 0.85em;
+}
+.makula-footer button {
+    min-height: 0;
+    min-width: 0;
+    padding: 2px 6px;
+    border-radius: 4px;
+}
+.makula-footer .hint-desc {
+    color: alpha(@window_fg_color, 0.70);
+}
+.makula-footer .status {
+    color: alpha(@window_fg_color, 0.55);
+    padding: 0 6px;
+}
+
+/* ---- key caps (footer + help) ------------------------------------- */
+.keycap {
+    font-family: monospace;
+    font-weight: bold;
+    color: @accent_color;
+}
+.help-keycap {
+    font-family: monospace;
+    font-size: 0.9em;
+    padding: 1px 7px;
+    border-radius: 5px;
+    background-color: alpha(@window_fg_color, 0.08);
+    box-shadow: inset 0 -1px alpha(@window_fg_color, 0.15);
+}
+"#;
+
+pub fn load() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(CSS);
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Makula
+GenericName=PDF Viewer
+Comment=Preview PDF documents
+Exec=makula %U
+Icon=x-office-document
+Terminal=false
+Categories=Office;Viewer;GTK;
+MimeType=application/pdf;
+Keywords=pdf;document;viewer;preview;
+StartupNotify=true
