@@ -1,7 +1,41 @@
-//! Pure geometry: where the page sits inside the canvas.
+//! Pure geometry: zoom levels and where the page sits inside the canvas.
 
 /// Space between the page and the canvas edge, in logical pixels.
 pub const MARGIN: f64 = 28.0;
+
+/// Zoom limits in logical pixels per PDF point (1.0 = 100 %).
+pub const MIN_SCALE: f64 = 0.1;
+pub const MAX_SCALE: f64 = 8.0;
+
+/// The zoom steps `+` and `-` walk through.
+const STEPS: &[f64] = &[
+    0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0,
+    8.0,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Zoom {
+    /// Fit the whole page into the window.
+    #[default]
+    Fit,
+    /// A fixed scale in logical pixels per PDF point (1.0 = 100 %).
+    Scale(f64),
+}
+
+/// Next zoom step after `current`, larger (`in_ == true`) or smaller.
+pub fn step(current: f64, in_: bool) -> f64 {
+    const EPS: f64 = 1.01;
+    let next = if in_ {
+        STEPS.iter().copied().find(|&s| s > current * EPS)
+    } else {
+        STEPS.iter().rev().copied().find(|&s| s * EPS < current)
+    };
+    next.unwrap_or(if in_ { MAX_SCALE } else { MIN_SCALE })
+}
+
+pub fn clamp_scale(scale: f64) -> f64 {
+    scale.clamp(MIN_SCALE, MAX_SCALE)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageLayout {
@@ -13,27 +47,64 @@ pub struct PageLayout {
     /// Page size in PDF points.
     pub page_w: f64,
     pub page_h: f64,
+    /// Scroll offset, clamped to `0..=max_pan`.
+    pub pan_x: f64,
+    pub pan_y: f64,
+    /// How far the content can scroll; 0 when the page fits on that axis.
+    pub max_pan_x: f64,
+    pub max_pan_y: f64,
+}
+
+/// Position on one axis: page origin, clamped pan, maximum pan.
+fn axis(canvas: f64, size: f64, pan: f64) -> (f64, f64, f64) {
+    let content = size + 2.0 * MARGIN;
+    if content <= canvas {
+        (((canvas - size) / 2.0).round(), 0.0, 0.0)
+    } else {
+        let max = content - canvas;
+        let pan = pan.clamp(0.0, max).round();
+        (MARGIN - pan, pan, max)
+    }
 }
 
 impl PageLayout {
-    /// Fit a page of `page_w` × `page_h` points into a canvas, centred, keeping
-    /// the aspect ratio.
-    pub fn fit(canvas_w: f64, canvas_h: f64, page_w: f64, page_h: f64) -> Self {
+    /// The scale that fits a page into a canvas.
+    pub fn fit_scale(canvas_w: f64, canvas_h: f64, page_w: f64, page_h: f64) -> f64 {
         let avail_w = (canvas_w - 2.0 * MARGIN).max(1.0);
         let avail_h = (canvas_h - 2.0 * MARGIN).max(1.0);
-        let scale = if page_w > 0.0 && page_h > 0.0 {
+        if page_w > 0.0 && page_h > 0.0 {
             (avail_w / page_w).min(avail_h / page_h)
         } else {
             1.0
+        }
+    }
+
+    /// Place a page of `page_w` × `page_h` points in a canvas at the given zoom,
+    /// scrolled by `pan` (clamped). Pages smaller than the canvas are centred.
+    pub fn place(
+        canvas_w: f64,
+        canvas_h: f64,
+        page_w: f64,
+        page_h: f64,
+        zoom: Zoom,
+        pan: (f64, f64),
+    ) -> Self {
+        let scale = match zoom {
+            Zoom::Fit => Self::fit_scale(canvas_w, canvas_h, page_w, page_h),
+            Zoom::Scale(s) => s,
         };
-        let w = page_w * scale;
-        let h = page_h * scale;
+        let (x, pan_x, max_pan_x) = axis(canvas_w, page_w * scale, pan.0);
+        let (y, pan_y, max_pan_y) = axis(canvas_h, page_h * scale, pan.1);
         Self {
-            x: ((canvas_w - w) / 2.0).round(),
-            y: ((canvas_h - h) / 2.0).round(),
+            x,
+            y,
             scale,
             page_w,
             page_h,
+            pan_x,
+            pan_y,
+            max_pan_x,
+            max_pan_y,
         }
     }
 
@@ -55,29 +126,53 @@ impl PageLayout {
         let py = ((wy - self.y) / self.scale).clamp(0.0, self.page_h);
         (px, py)
     }
+
+    /// The pan that keeps the page point under widget position `(wx, wy)`
+    /// in place after changing the scale to `new_scale`.
+    pub fn pan_for_zoom(self, wx: f64, wy: f64, new_scale: f64) -> (f64, f64) {
+        let px = (wx - self.x) / self.scale;
+        let py = (wy - self.y) / self.scale;
+        (MARGIN + px * new_scale - wx, MARGIN + py * new_scale - wy)
+    }
+
+    /// The visible part of the page in page-logical pixels
+    /// (`x0, y0, x1, y1`, relative to the page's top-left corner).
+    pub fn visible(&self, canvas_w: f64, canvas_h: f64) -> (f64, f64, f64, f64) {
+        (
+            (-self.x).max(0.0),
+            (-self.y).max(0.0),
+            (canvas_w - self.x).min(self.width()),
+            (canvas_h - self.y).min(self.height()),
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn fit(w: f64, h: f64, pw: f64, ph: f64) -> PageLayout {
+        PageLayout::place(w, h, pw, ph, Zoom::Fit, (0.0, 0.0))
+    }
+
     #[test]
     fn fits_portrait_page_by_height() {
-        let l = PageLayout::fit(1000.0, 800.0, 612.0, 792.0);
+        let l = fit(1000.0, 800.0, 612.0, 792.0);
         assert!((l.height() - (800.0 - 2.0 * MARGIN)).abs() < 1e-6);
         assert!(l.width() < 1000.0);
         assert!((l.x + l.width() / 2.0 - 500.0).abs() <= 0.5);
+        assert_eq!((l.max_pan_x, l.max_pan_y), (0.0, 0.0));
     }
 
     #[test]
     fn fits_landscape_page_by_width() {
-        let l = PageLayout::fit(600.0, 1000.0, 842.0, 595.0);
+        let l = fit(600.0, 1000.0, 842.0, 595.0);
         assert!((l.width() - (600.0 - 2.0 * MARGIN)).abs() < 1e-6);
     }
 
     #[test]
     fn converts_and_clamps() {
-        let l = PageLayout::fit(1000.0, 1000.0, 500.0, 500.0);
+        let l = fit(1000.0, 1000.0, 500.0, 500.0);
         let (px, py) = l.to_page(l.x + l.width() / 2.0, l.y + l.height() / 2.0);
         assert!((px - 250.0).abs() < 1e-6 && (py - 250.0).abs() < 1e-6);
         assert_eq!(l.to_page(-50.0, 5000.0), (0.0, 500.0));
@@ -87,7 +182,58 @@ mod tests {
 
     #[test]
     fn tiny_canvas_does_not_panic() {
-        let l = PageLayout::fit(0.0, 0.0, 612.0, 792.0);
+        let l = fit(0.0, 0.0, 612.0, 792.0);
         assert!(l.scale > 0.0);
+    }
+
+    #[test]
+    fn zoomed_page_pans_and_clamps() {
+        // 500 pt page at 4x = 2000 px in an 800 px canvas.
+        let l = PageLayout::place(800.0, 800.0, 500.0, 500.0, Zoom::Scale(4.0), (0.0, 0.0));
+        assert_eq!((l.x, l.y), (MARGIN, MARGIN));
+        assert_eq!(l.max_pan_x, 2000.0 + 2.0 * MARGIN - 800.0);
+
+        let l = PageLayout::place(800.0, 800.0, 500.0, 500.0, Zoom::Scale(4.0), (1e9, -50.0));
+        assert_eq!(l.pan_x, l.max_pan_x);
+        assert_eq!(l.pan_y, 0.0);
+        // Scrolled to the far right: the page's right edge sits one margin in.
+        assert_eq!(l.x + l.width(), 800.0 - MARGIN);
+    }
+
+    #[test]
+    fn small_zoom_is_centred() {
+        let l = PageLayout::place(800.0, 800.0, 500.0, 500.0, Zoom::Scale(0.5), (300.0, 300.0));
+        assert_eq!((l.x, l.y), (275.0, 275.0));
+        assert_eq!((l.pan_x, l.pan_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn zoom_keeps_anchor_in_place() {
+        let before = PageLayout::place(800.0, 800.0, 500.0, 500.0, Zoom::Scale(2.0), (100.0, 50.0));
+        let (wx, wy) = (400.0, 300.0);
+        let point = before.to_page(wx, wy);
+        let pan = before.pan_for_zoom(wx, wy, 3.0);
+        let after = PageLayout::place(800.0, 800.0, 500.0, 500.0, Zoom::Scale(3.0), pan);
+        let moved = after.to_page(wx, wy);
+        assert!((point.0 - moved.0).abs() < 0.5 && (point.1 - moved.1).abs() < 0.5);
+    }
+
+    #[test]
+    fn visible_region() {
+        let l = PageLayout::place(800.0, 600.0, 500.0, 500.0, Zoom::Scale(4.0), (500.0, 300.0));
+        let (x0, y0, x1, y1) = l.visible(800.0, 600.0);
+        assert_eq!((x1 - x0, y1 - y0), (800.0, 600.0));
+        assert_eq!(x0, 500.0 - MARGIN);
+    }
+
+    #[test]
+    fn zoom_steps() {
+        assert_eq!(step(1.0, true), 1.1);
+        assert_eq!(step(1.0, false), 0.9);
+        assert_eq!(step(1.03, true), 1.1);
+        assert_eq!(step(0.8, true), 0.9);
+        assert_eq!(step(0.8, false), 0.75);
+        assert_eq!(step(8.0, true), MAX_SCALE);
+        assert_eq!(step(0.1, false), MIN_SCALE);
     }
 }

@@ -11,6 +11,13 @@ pub enum Command {
     PrevPage,
     FirstPage,
     LastPage,
+    ScrollDown,
+    ScrollUp,
+    ScrollLeft,
+    ScrollRight,
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
     SelectPage,
     SelectDocument,
     Copy,
@@ -24,14 +31,25 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Navigation,
+    Zoom,
     Selection,
     Application,
+}
+
+impl Group {
+    pub const ALL: [Group; 4] = [
+        Group::Navigation,
+        Group::Zoom,
+        Group::Selection,
+        Group::Application,
+    ];
 }
 
 impl Group {
     pub fn title(self) -> &'static str {
         match self {
             Group::Navigation => "Navigation",
+            Group::Zoom => "Zoom",
             Group::Selection => "Selection",
             Group::Application => "Application",
         }
@@ -57,7 +75,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: "next-page",
         group: Group::Navigation,
         description: "Next page",
-        keys: &["Page Down", "Ctrl+F", "→", "↓", "j", "Space"],
+        keys: &["Page Down", "Ctrl+F", "Space"],
         footer: Some(("PgDn/^F", "Next")),
     },
     CommandInfo {
@@ -65,7 +83,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: "prev-page",
         group: Group::Navigation,
         description: "Previous page",
-        keys: &["Page Up", "Ctrl+B", "←", "↑", "k", "Shift+Space"],
+        keys: &["Page Up", "Ctrl+B", "Shift+Space"],
         footer: Some(("PgUp/^B", "Prev")),
     },
     CommandInfo {
@@ -82,6 +100,62 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Navigation,
         description: "Last page",
         keys: &["End", "G"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::ScrollDown,
+        action: "scroll-down",
+        group: Group::Navigation,
+        description: "Scroll down (next page when the page fits)",
+        keys: &["↓", "j"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::ScrollUp,
+        action: "scroll-up",
+        group: Group::Navigation,
+        description: "Scroll up (previous page when the page fits)",
+        keys: &["↑", "k"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::ScrollLeft,
+        action: "scroll-left",
+        group: Group::Navigation,
+        description: "Scroll left (previous page when the page fits)",
+        keys: &["←", "h"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::ScrollRight,
+        action: "scroll-right",
+        group: Group::Navigation,
+        description: "Scroll right (next page when the page fits)",
+        keys: &["→", "l"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::ZoomIn,
+        action: "zoom-in",
+        group: Group::Zoom,
+        description: "Zoom in",
+        keys: &["+", "=", "Ctrl++"],
+        footer: Some(("+", "Zoom in")),
+    },
+    CommandInfo {
+        command: Command::ZoomOut,
+        action: "zoom-out",
+        group: Group::Zoom,
+        description: "Zoom out",
+        keys: &["-", "Ctrl+-"],
+        footer: Some(("-", "Zoom out")),
+    },
+    CommandInfo {
+        command: Command::ZoomFit,
+        action: "zoom-fit",
+        group: Group::Zoom,
+        description: "Fit the page to the window",
+        keys: &["0", "Ctrl+0"],
         footer: None,
     },
     CommandInfo {
@@ -176,13 +250,23 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
             Key::c => Some(Copy),
             Key::o => Some(Open),
             Key::q => Some(Quit),
+            Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
+            Key::minus | Key::KP_Subtract => Some(ZoomOut),
+            Key::_0 | Key::KP_0 => Some(ZoomFit),
             _ => None,
         };
     }
 
     match key {
-        Key::Page_Down | Key::KP_Page_Down | Key::Right | Key::Down | Key::j => Some(NextPage),
-        Key::Page_Up | Key::KP_Page_Up | Key::Left | Key::Up | Key::k => Some(PrevPage),
+        Key::Page_Down | Key::KP_Page_Down => Some(NextPage),
+        Key::Page_Up | Key::KP_Page_Up => Some(PrevPage),
+        Key::Down | Key::KP_Down | Key::j => Some(ScrollDown),
+        Key::Up | Key::KP_Up | Key::k => Some(ScrollUp),
+        Key::Left | Key::KP_Left | Key::h => Some(ScrollLeft),
+        Key::Right | Key::KP_Right | Key::l => Some(ScrollRight),
+        Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
+        Key::minus | Key::KP_Subtract => Some(ZoomOut),
+        Key::_0 | Key::KP_0 => Some(ZoomFit),
         Key::space if shift => Some(PrevPage),
         Key::space => Some(NextPage),
         Key::Home | Key::KP_Home | Key::g => Some(FirstPage),
@@ -224,6 +308,19 @@ mod tests {
     }
 
     #[test]
+    fn zoom_bindings() {
+        let none = M::empty();
+        assert_eq!(for_key(Key::plus, none), Some(Command::ZoomIn));
+        // "+" is Shift+"=" on US layouts.
+        assert_eq!(for_key(Key::plus, M::SHIFT_MASK), Some(Command::ZoomIn));
+        assert_eq!(for_key(Key::minus, none), Some(Command::ZoomOut));
+        assert_eq!(for_key(Key::KP_Add, none), Some(Command::ZoomIn));
+        assert_eq!(for_key(Key::KP_Subtract, none), Some(Command::ZoomOut));
+        assert_eq!(for_key(Key::_0, none), Some(Command::ZoomFit));
+        assert_eq!(for_key(Key::minus, M::CONTROL_MASK), Some(Command::ZoomOut));
+    }
+
+    #[test]
     fn modifiers_do_not_leak() {
         assert_eq!(for_key(Key::v, M::ALT_MASK), None);
         assert_eq!(for_key(Key::v, M::CONTROL_MASK), None);
@@ -240,6 +337,13 @@ mod tests {
             Command::PrevPage,
             Command::FirstPage,
             Command::LastPage,
+            Command::ScrollDown,
+            Command::ScrollUp,
+            Command::ScrollLeft,
+            Command::ScrollRight,
+            Command::ZoomIn,
+            Command::ZoomOut,
+            Command::ZoomFit,
             Command::SelectPage,
             Command::SelectDocument,
             Command::Copy,

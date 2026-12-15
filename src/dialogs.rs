@@ -27,7 +27,7 @@ fn row(title: &str, keys: &[&str]) -> adw::ActionRow {
 pub fn show_help(parent: &impl IsA<gtk::Widget>) {
     let page = adw::PreferencesPage::new();
 
-    for group in [Group::Navigation, Group::Selection, Group::Application] {
+    for group in Group::ALL {
         let prefs = adw::PreferencesGroup::builder()
             .title(group.title())
             .build();
@@ -46,7 +46,8 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>) {
         ("Select a word", &["Double-click"]),
         ("Select a line", &["Triple-click"]),
         ("Clear the selection", &["Click"]),
-        ("Turn pages", &["Scroll", "‹ ›"]),
+        ("Turn pages (pan when zoomed in)", &["Scroll", "‹ ›"]),
+        ("Zoom", &["Ctrl+Scroll", "Pinch"]),
         ("Open a document", &["Drop file"]),
         ("Copy or select all", &["Right-click"]),
     ] {

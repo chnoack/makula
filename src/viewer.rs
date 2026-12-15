@@ -10,13 +10,19 @@ use gtk::{cairo, gdk, gio, glib};
 use crate::commands::{self, COMMANDS, Command};
 use crate::dialogs;
 use crate::footer::Footer;
-use crate::layout::PageLayout;
+use crate::layout::{self, PageLayout, Zoom};
 use crate::selection::{Granularity, Selection};
 
 /// Delay before re-rendering a page at full quality after a resize.
 const RERENDER_DELAY: Duration = Duration::from_millis(120);
 /// Minimum time between two page turns caused by scrolling.
-const SCROLL_COOLDOWN_US: i64 = 90_000;
+const SCROLL_COOLDOWN_US: i64 = 250_000;
+/// How far the arrow keys scroll a zoomed page, in logical pixels.
+const KEY_SCROLL_STEP: f64 = 64.0;
+/// Logical pixels per scroll-wheel notch when panning.
+const WHEEL_SCROLL_STEP: f64 = 60.0;
+/// Pan value meaning "as far as possible" (clamped by the layout).
+const PAN_END: f64 = 1e9;
 
 struct OpenDocument {
     document: poppler::Document,
@@ -26,12 +32,30 @@ struct OpenDocument {
     page: poppler::Page,
 }
 
-/// A page rendered at device resolution.
+/// A rendered part of a page. Only the visible area (plus some slack for
+/// panning) is rendered, so deep zoom levels stay cheap.
 struct Rendered {
     index: i32,
-    width_px: i32,
-    height_px: i32,
+    /// Device pixels per PDF point.
+    scale: f64,
+    /// The rendered area in device pixels, relative to the page origin.
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
     surface: cairo::ImageSurface,
+}
+
+impl Rendered {
+    fn covers(&self, index: i32, scale: f64, area: (i32, i32, i32, i32)) -> bool {
+        let (x0, y0, x1, y1) = area;
+        self.index == index
+            && (self.scale - scale).abs() < 1e-9
+            && self.x <= x0
+            && self.y <= y0
+            && self.x + self.width >= x1
+            && self.y + self.height >= y1
+    }
 }
 
 #[derive(Default)]
@@ -78,6 +102,11 @@ struct State {
     drag: Option<Drag>,
     clicks: ClickTracker,
     last_scroll_us: i64,
+    scroll_acc: f64,
+    zoom: Zoom,
+    pan: (f64, f64),
+    pointer: Option<(f64, f64)>,
+    pinch_start: f64,
 }
 
 struct Inner {
@@ -126,6 +155,22 @@ impl Viewer {
         nav.append(&prev);
         nav.append(&next);
         header.pack_end(&nav);
+
+        let zoom_out = gtk::Button::builder()
+            .icon_name("zoom-out-symbolic")
+            .action_name("win.zoom-out")
+            .tooltip_text("Zoom Out (-)")
+            .build();
+        let zoom_in = gtk::Button::builder()
+            .icon_name("zoom-in-symbolic")
+            .action_name("win.zoom-in")
+            .tooltip_text("Zoom In (+)")
+            .build();
+        let zoom = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        zoom.add_css_class("linked");
+        zoom.append(&zoom_out);
+        zoom.append(&zoom_in);
+        header.pack_end(&zoom);
 
         // ---- content -----------------------------------------------------
         let canvas = gtk::DrawingArea::builder()
@@ -181,6 +226,11 @@ impl Viewer {
         select.append(Some("Select Page"), Some("win.select-page"));
         select.append(Some("Select All"), Some("win.select-document"));
         menu.append_section(None, &select);
+        let zoom_menu = gio::Menu::new();
+        zoom_menu.append(Some("Zoom In"), Some("win.zoom-in"));
+        zoom_menu.append(Some("Zoom Out"), Some("win.zoom-out"));
+        zoom_menu.append(Some("Zoom to Fit"), Some("win.zoom-fit"));
+        menu.append_section(None, &zoom_menu);
         let context_menu = gtk::PopoverMenu::from_model(Some(&menu));
         context_menu.set_parent(&canvas);
         context_menu.set_has_arrow(false);
@@ -323,37 +373,47 @@ impl Viewer {
         });
         canvas.add_controller(right_click);
 
-        // Page turns with the scroll wheel / touchpad.
-        let scroll = gtk::EventControllerScroll::new(
-            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
-        );
+        // Scroll: pan a zoomed page, otherwise turn pages; Ctrl+scroll zooms.
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         let weak = self.weak();
-        scroll.connect_scroll(move |_, _dx, dy| {
-            let Some(viewer) = Self::upgrade(&weak) else {
-                return glib::Propagation::Proceed;
-            };
-            let now = glib::monotonic_time();
-            {
-                let mut state = viewer.0.state.borrow_mut();
-                if now - state.last_scroll_us < SCROLL_COOLDOWN_US {
-                    return glib::Propagation::Stop;
-                }
-                state.last_scroll_us = now;
+        scroll.connect_scroll_begin(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.0.state.borrow_mut().scroll_acc = 0.0;
             }
-            if dy > 0.0 {
-                viewer.execute(Command::NextPage);
-            } else if dy < 0.0 {
-                viewer.execute(Command::PrevPage);
-            }
-            glib::Propagation::Stop
+        });
+        let weak = self.weak();
+        scroll.connect_scroll(move |controller, dx, dy| match Self::upgrade(&weak) {
+            Some(viewer) => viewer.on_scroll(controller, dx, dy),
+            None => glib::Propagation::Proceed,
         });
         canvas.add_controller(scroll);
+
+        // Touchpad pinch zoom.
+        let pinch = gtk::GestureZoom::new();
+        let weak = self.weak();
+        pinch.connect_begin(move |_, _| {
+            if let Some(viewer) = Self::upgrade(&weak)
+                && let Some(layout) = viewer.layout()
+            {
+                viewer.0.state.borrow_mut().pinch_start = layout.scale;
+            }
+        });
+        let weak = self.weak();
+        pinch.connect_scale_changed(move |gesture, delta| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                let start = viewer.0.state.borrow().pinch_start;
+                let anchor = gesture.bounding_box_center();
+                viewer.zoom_to(Zoom::Scale(start * delta), anchor, false);
+            }
+        });
+        canvas.add_controller(pinch);
 
         // I-beam cursor over the page.
         let motion = gtk::EventControllerMotion::new();
         let weak = self.weak();
         motion.connect_motion(move |_, x, y| {
             if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.0.state.borrow_mut().pointer = Some((x, y));
                 let over_page = viewer.layout().is_some_and(|l| l.contains(x, y));
                 viewer.0.canvas.set_cursor_from_name(Some(if over_page {
                     "text"
@@ -424,6 +484,8 @@ impl Viewer {
                     state.doc = Some(doc);
                     state.selection = Selection::None;
                     state.drag = None;
+                    state.zoom = Zoom::Fit;
+                    state.pan = (0.0, 0.0);
                 }
                 self.0.rendered.replace(None);
                 self.0.stack.set_visible_child_name("document");
@@ -468,10 +530,17 @@ impl Viewer {
 
     fn execute(&self, command: Command) {
         match command {
-            Command::NextPage => self.go_to(|current, _| current + 1),
-            Command::PrevPage => self.go_to(|current, _| current - 1),
-            Command::FirstPage => self.go_to(|_, _| 0),
-            Command::LastPage => self.go_to(|_, n| n - 1),
+            Command::NextPage => self.go_to(|current, _| current + 1, 0.0),
+            Command::PrevPage => self.go_to(|current, _| current - 1, 0.0),
+            Command::FirstPage => self.go_to(|_, _| 0, 0.0),
+            Command::LastPage => self.go_to(|_, n| n - 1, 0.0),
+            Command::ScrollDown => self.scroll_vertically(KEY_SCROLL_STEP),
+            Command::ScrollUp => self.scroll_vertically(-KEY_SCROLL_STEP),
+            Command::ScrollRight => self.scroll_horizontally(KEY_SCROLL_STEP),
+            Command::ScrollLeft => self.scroll_horizontally(-KEY_SCROLL_STEP),
+            Command::ZoomIn => self.zoom_step(true, None),
+            Command::ZoomOut => self.zoom_step(false, None),
+            Command::ZoomFit => self.zoom_to(Zoom::Fit, None, true),
             Command::SelectPage => {
                 let page = self.current_page();
                 if let Some(page) = page {
@@ -498,7 +567,9 @@ impl Viewer {
         self.0.state.borrow().doc.as_ref().map(|d| d.page.index())
     }
 
-    fn go_to(&self, target: impl FnOnce(i32, i32) -> i32) {
+    /// Turn to the page `target(current, n_pages)`, scrolled vertically to
+    /// `pan_y` (0 = top, `PAN_END` = bottom).
+    fn go_to(&self, target: impl FnOnce(i32, i32) -> i32, pan_y: f64) {
         {
             let mut state = self.0.state.borrow_mut();
             let Some(doc) = state.doc.as_mut() else {
@@ -514,9 +585,157 @@ impl Viewer {
             };
             doc.page = page;
             state.drag = None;
+            state.pan.1 = pan_y;
         }
         self.refresh();
         self.0.canvas.queue_draw();
+    }
+
+    // ---- zoom & scrolling ----------------------------------------------------
+
+    /// Scroll by `(dx, dy)` logical pixels. Returns whether anything moved.
+    fn pan_by(&self, dx: f64, dy: f64) -> bool {
+        let Some(layout) = self.layout() else {
+            return false;
+        };
+        // Rounded like the layout rounds it, so "nothing moved" is exact.
+        let pan = (
+            (layout.pan_x + dx).clamp(0.0, layout.max_pan_x).round(),
+            (layout.pan_y + dy).clamp(0.0, layout.max_pan_y).round(),
+        );
+        if pan == (layout.pan_x, layout.pan_y) {
+            return false;
+        }
+        self.0.state.borrow_mut().pan = pan;
+        self.0.canvas.queue_draw();
+        true
+    }
+
+    /// Arrow keys: scroll a zoomed page, turning the page at its ends.
+    fn scroll_vertically(&self, dy: f64) {
+        let Some(layout) = self.layout() else { return };
+        if layout.max_pan_y > 0.0 && self.pan_by(0.0, dy) {
+            return;
+        }
+        if dy > 0.0 {
+            self.go_to(|current, _| current + 1, 0.0);
+        } else {
+            let pan_y = if layout.max_pan_y > 0.0 { PAN_END } else { 0.0 };
+            self.go_to(|current, _| current - 1, pan_y);
+        }
+    }
+
+    fn scroll_horizontally(&self, dx: f64) {
+        let Some(layout) = self.layout() else { return };
+        if layout.max_pan_x > 0.0 {
+            self.pan_by(dx, 0.0);
+        } else if dx > 0.0 {
+            self.go_to(|current, _| current + 1, 0.0);
+        } else {
+            self.go_to(|current, _| current - 1, 0.0);
+        }
+    }
+
+    /// Change the zoom, keeping the page point under `anchor` (default: the
+    /// canvas centre) in place. `crisp` renders at the new scale right away
+    /// instead of after a short delay (used for single steps, not gestures).
+    fn zoom_to(&self, zoom: Zoom, anchor: Option<(f64, f64)>, crisp: bool) {
+        let Some(layout) = self.layout() else { return };
+        let zoom = match zoom {
+            Zoom::Fit => Zoom::Fit,
+            Zoom::Scale(scale) => Zoom::Scale(layout::clamp_scale(scale)),
+        };
+        let (ax, ay) = anchor.unwrap_or((
+            self.0.canvas.width() as f64 / 2.0,
+            self.0.canvas.height() as f64 / 2.0,
+        ));
+        {
+            let mut state = self.0.state.borrow_mut();
+            if state.zoom == zoom {
+                return;
+            }
+            state.pan = match zoom {
+                Zoom::Fit => (0.0, 0.0),
+                Zoom::Scale(scale) => layout.pan_for_zoom(ax, ay, scale),
+            };
+            state.zoom = zoom;
+        }
+        self.0.force_render.set(crisp);
+        self.refresh();
+        self.0.canvas.queue_draw();
+    }
+
+    fn zoom_step(&self, zoom_in: bool, anchor: Option<(f64, f64)>) {
+        if let Some(layout) = self.layout() {
+            let scale = layout::step(layout.scale, zoom_in);
+            self.zoom_to(Zoom::Scale(scale), anchor, true);
+        }
+    }
+
+    fn on_scroll(
+        &self,
+        controller: &gtk::EventControllerScroll,
+        dx: f64,
+        dy: f64,
+    ) -> glib::Propagation {
+        let Some(layout) = self.layout() else {
+            return glib::Propagation::Proceed;
+        };
+        let wheel = controller.unit() == gdk::ScrollUnit::Wheel;
+        let modifiers = controller.current_event_state();
+
+        if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+            let factor = if wheel {
+                1.1_f64.powf(-dy)
+            } else {
+                (1.0 - dy * 0.01).max(0.1)
+            };
+            let anchor = self.0.state.borrow().pointer;
+            self.zoom_to(Zoom::Scale(layout.scale * factor), anchor, wheel);
+            return glib::Propagation::Stop;
+        }
+
+        let (dx, dy) = if wheel && modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+            (dy, dx)
+        } else {
+            (dx, dy)
+        };
+        let zoomed = layout.max_pan_x > 0.0 || layout.max_pan_y > 0.0;
+        if zoomed {
+            let step = if wheel { WHEEL_SCROLL_STEP } else { 1.0 };
+            // A touchpad stops at the page edge; a wheel keeps going and
+            // turns the page, like in a single-page reader.
+            if self.pan_by(dx * step, dy * step) || !wheel {
+                return glib::Propagation::Stop;
+            }
+        }
+
+        // Page turns, with an accumulator so touchpads need a real swipe.
+        let now = glib::monotonic_time();
+        let turn = {
+            let mut state = self.0.state.borrow_mut();
+            state.scroll_acc += if wheel { dy } else { dy / 40.0 };
+            if now - state.last_scroll_us < SCROLL_COOLDOWN_US {
+                state.scroll_acc = 0.0;
+                0
+            } else if state.scroll_acc.abs() >= 1.0 {
+                let turn = state.scroll_acc.signum() as i32;
+                state.scroll_acc = 0.0;
+                state.last_scroll_us = now;
+                turn
+            } else {
+                0
+            }
+        };
+        match turn {
+            1 => self.go_to(|current, _| current + 1, 0.0),
+            -1 => {
+                let pan_y = if layout.max_pan_y > 0.0 { PAN_END } else { 0.0 };
+                self.go_to(|current, _| current - 1, pan_y)
+            }
+            _ => {}
+        }
+        glib::Propagation::Stop
     }
 
     fn set_selection(&self, selection: Selection) {
@@ -579,10 +798,20 @@ impl Viewer {
             Some(doc) => {
                 let index = doc.page.index();
                 let has_selection = !state.selection.is_none();
+                let scale = self.layout().map_or(1.0, |l| l.scale);
                 self.0.title.set_title(&doc.name);
-                self.0
-                    .title
-                    .set_subtitle(&format!("Page {} of {}", index + 1, doc.n_pages));
+                self.0.title.set_subtitle(&format!(
+                    "Page {} of {} · {}%",
+                    index + 1,
+                    doc.n_pages,
+                    (scale * 100.0).round()
+                ));
+                enable("zoom-in", scale < layout::MAX_SCALE);
+                enable("zoom-out", scale > layout::MIN_SCALE);
+                enable("zoom-fit", state.zoom != Zoom::Fit);
+                for name in ["scroll-up", "scroll-down", "scroll-left", "scroll-right"] {
+                    enable(name, true);
+                }
                 window.set_title(Some(&format!("{} — {}", doc.name, crate::APP_NAME)));
                 enable("prev-page", index > 0);
                 enable("first-page", index > 0);
@@ -608,6 +837,13 @@ impl Viewer {
                     "select-document",
                     "copy",
                     "clear-selection",
+                    "zoom-in",
+                    "zoom-out",
+                    "zoom-fit",
+                    "scroll-up",
+                    "scroll-down",
+                    "scroll-left",
+                    "scroll-right",
                 ] {
                     enable(name, false);
                 }
@@ -621,11 +857,13 @@ impl Viewer {
     fn layout(&self) -> Option<PageLayout> {
         let state = self.0.state.borrow();
         let (w, h) = state.doc.as_ref()?.page.size();
-        Some(PageLayout::fit(
+        Some(PageLayout::place(
             self.0.canvas.width() as f64,
             self.0.canvas.height() as f64,
             w,
             h,
+            state.zoom,
+            state.pan,
         ))
     }
 
@@ -705,33 +943,54 @@ impl Viewer {
             return;
         };
         let (page_w, page_h) = doc.page.size();
-        let layout = PageLayout::fit(width, height, page_w, page_h);
+        let layout = PageLayout::place(width, height, page_w, page_h, state.zoom, state.pan);
 
         draw_page_shadow(cr, &layout);
 
-        // ---- page bitmap ----
-        let scale = self.device_scale();
-        let width_px = (layout.width() * scale).round().max(1.0) as i32;
-        let height_px = (layout.height() * scale).round().max(1.0) as i32;
+        // ---- page bitmap: render the visible area at device resolution ----
+        let ds = self.device_scale();
+        let scale = layout.scale * ds;
         let index = doc.page.index();
+        let (vx0, vy0, vx1, vy1) = layout.visible(width, height);
+        let needed = (
+            (vx0 * ds).floor() as i32,
+            (vy0 * ds).floor() as i32,
+            (vx1 * ds).ceil() as i32,
+            (vy1 * ds).ceil() as i32,
+        );
 
         let mut rendered = self.0.rendered.borrow_mut();
-        let exact = rendered.as_ref().is_some_and(|r| {
-            r.index == index && r.width_px == width_px && r.height_px == height_px
-        });
-        let stale_same_page = rendered.as_ref().is_some_and(|r| r.index == index);
+        let covered = rendered
+            .as_ref()
+            .is_some_and(|r| r.covers(index, scale, needed));
+        let rescaling = rendered
+            .as_ref()
+            .is_some_and(|r| r.index == index && (r.scale - scale).abs() >= 1e-9);
 
-        if !exact {
-            if stale_same_page && !self.0.force_render.get() {
-                // Resizing: show the old bitmap scaled and re-render shortly.
+        if !covered && needed.2 > needed.0 && needed.3 > needed.1 {
+            if rescaling && !self.0.force_render.get() {
+                // Resizing or pinching: show the old bitmap scaled and
+                // re-render once things settle.
                 self.schedule_rerender();
             } else {
-                match render_page(&doc.page, width_px, height_px) {
+                // Render the visible area plus slack for panning.
+                let slack_x = (width * ds / 4.0) as i32;
+                let slack_y = (height * ds / 4.0) as i32;
+                let page_px_w = (layout.width() * ds).ceil() as i32;
+                let page_px_h = (layout.height() * ds).ceil() as i32;
+                let x = (needed.0 - slack_x).max(0);
+                let y = (needed.1 - slack_y).max(0);
+                let w = (needed.2 + slack_x).min(page_px_w) - x;
+                let h = (needed.3 + slack_y).min(page_px_h) - y;
+                match render_area(&doc.page, scale, x, y, w.max(1), h.max(1)) {
                     Ok(surface) => {
                         *rendered = Some(Rendered {
                             index,
-                            width_px,
-                            height_px,
+                            scale,
+                            x,
+                            y,
+                            width: w.max(1),
+                            height: h.max(1),
                             surface,
                         })
                     }
@@ -747,11 +1006,10 @@ impl Viewer {
         cr.fill_preserve().ok();
         if let Some(r) = rendered.as_ref().filter(|r| r.index == index) {
             cr.clip();
-            cr.translate(layout.x, layout.y);
-            cr.scale(
-                layout.width() / r.width_px as f64,
-                layout.height() / r.height_px as f64,
-            );
+            // Logical pixels per rendered device pixel.
+            let f = layout.scale / r.scale;
+            cr.translate(layout.x + r.x as f64 * f, layout.y + r.y as f64 * f);
+            cr.scale(f, f);
             if cr.set_source_surface(&r.surface, 0.0, 0.0).is_ok() {
                 cr.source().set_filter(cairo::Filter::Good);
                 cr.paint().ok();
@@ -788,18 +1046,23 @@ impl Viewer {
     }
 }
 
-fn render_page(
+/// Render the part `(x, y, width, height)` (device pixels, relative to the
+/// page origin) of a page at `scale` device pixels per point.
+fn render_area(
     page: &poppler::Page,
-    width_px: i32,
-    height_px: i32,
+    scale: f64,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
 ) -> Result<cairo::ImageSurface, cairo::Error> {
-    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width_px, height_px)?;
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)?;
     {
         let cr = cairo::Context::new(&surface)?;
         cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.paint()?;
-        let (w, h) = page.size();
-        cr.scale(width_px as f64 / w, height_px as f64 / h);
+        cr.translate(-x as f64, -y as f64);
+        cr.scale(scale, scale);
         page.render(&cr);
     }
     surface.flush();
