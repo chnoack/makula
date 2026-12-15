@@ -334,6 +334,14 @@ impl Viewer {
             }
         });
 
+        // The zoom percentage depends on the canvas size.
+        let weak = self.weak();
+        canvas.connect_resize(move |_, _, _| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.refresh();
+            }
+        });
+
         // Text selection by dragging, with double/triple click for words/lines.
         let drag = gtk::GestureDrag::new();
         drag.set_button(gdk::BUTTON_PRIMARY);
@@ -945,8 +953,6 @@ impl Viewer {
         let (page_w, page_h) = doc.page.size();
         let layout = PageLayout::place(width, height, page_w, page_h, state.zoom, state.pan);
 
-        draw_page_shadow(cr, &layout);
-
         // ---- page bitmap: render the visible area at device resolution ----
         let ds = self.device_scale();
         let scale = layout.scale * ds;
@@ -1067,30 +1073,4 @@ fn render_area(
     }
     surface.flush();
     Ok(surface)
-}
-
-/// A soft, Preview-like drop shadow under the page.
-fn draw_page_shadow(cr: &cairo::Context, layout: &PageLayout) {
-    cr.save().ok();
-    for i in 1..=8 {
-        let spread = i as f64;
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.022);
-        cr.rectangle(
-            layout.x - spread,
-            layout.y - spread + 2.0,
-            layout.width() + 2.0 * spread,
-            layout.height() + 2.0 * spread,
-        );
-        cr.fill().ok();
-    }
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.18);
-    cr.set_line_width(1.0);
-    cr.rectangle(
-        layout.x - 0.5,
-        layout.y - 0.5,
-        layout.width() + 1.0,
-        layout.height() + 1.0,
-    );
-    cr.stroke().ok();
-    cr.restore().ok();
 }

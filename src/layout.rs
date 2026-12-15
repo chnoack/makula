@@ -1,8 +1,5 @@
 //! Pure geometry: zoom levels and where the page sits inside the canvas.
 
-/// Space between the page and the canvas edge, in logical pixels.
-pub const MARGIN: f64 = 28.0;
-
 /// Zoom limits in logical pixels per PDF point (1.0 = 100 %).
 pub const MIN_SCALE: f64 = 0.1;
 pub const MAX_SCALE: f64 = 8.0;
@@ -57,21 +54,20 @@ pub struct PageLayout {
 
 /// Position on one axis: page origin, clamped pan, maximum pan.
 fn axis(canvas: f64, size: f64, pan: f64) -> (f64, f64, f64) {
-    let content = size + 2.0 * MARGIN;
-    if content <= canvas {
+    if size <= canvas {
         (((canvas - size) / 2.0).round(), 0.0, 0.0)
     } else {
-        let max = content - canvas;
+        let max = size - canvas;
         let pan = pan.clamp(0.0, max).round();
-        (MARGIN - pan, pan, max)
+        (-pan, pan, max)
     }
 }
 
 impl PageLayout {
     /// The scale that fits a page into a canvas.
     pub fn fit_scale(canvas_w: f64, canvas_h: f64, page_w: f64, page_h: f64) -> f64 {
-        let avail_w = (canvas_w - 2.0 * MARGIN).max(1.0);
-        let avail_h = (canvas_h - 2.0 * MARGIN).max(1.0);
+        let avail_w = canvas_w.max(1.0);
+        let avail_h = canvas_h.max(1.0);
         if page_w > 0.0 && page_h > 0.0 {
             (avail_w / page_w).min(avail_h / page_h)
         } else {
@@ -132,7 +128,7 @@ impl PageLayout {
     pub fn pan_for_zoom(self, wx: f64, wy: f64, new_scale: f64) -> (f64, f64) {
         let px = (wx - self.x) / self.scale;
         let py = (wy - self.y) / self.scale;
-        (MARGIN + px * new_scale - wx, MARGIN + py * new_scale - wy)
+        (px * new_scale - wx, py * new_scale - wy)
     }
 
     /// The visible part of the page in page-logical pixels
@@ -158,7 +154,7 @@ mod tests {
     #[test]
     fn fits_portrait_page_by_height() {
         let l = fit(1000.0, 800.0, 612.0, 792.0);
-        assert!((l.height() - (800.0 - 2.0 * MARGIN)).abs() < 1e-6);
+        assert!((l.height() - 800.0).abs() < 1e-6);
         assert!(l.width() < 1000.0);
         assert!((l.x + l.width() / 2.0 - 500.0).abs() <= 0.5);
         assert_eq!((l.max_pan_x, l.max_pan_y), (0.0, 0.0));
@@ -167,7 +163,7 @@ mod tests {
     #[test]
     fn fits_landscape_page_by_width() {
         let l = fit(600.0, 1000.0, 842.0, 595.0);
-        assert!((l.width() - (600.0 - 2.0 * MARGIN)).abs() < 1e-6);
+        assert!((l.width() - 600.0).abs() < 1e-6);
     }
 
     #[test]
@@ -190,14 +186,14 @@ mod tests {
     fn zoomed_page_pans_and_clamps() {
         // 500 pt page at 4x = 2000 px in an 800 px canvas.
         let l = PageLayout::place(800.0, 800.0, 500.0, 500.0, Zoom::Scale(4.0), (0.0, 0.0));
-        assert_eq!((l.x, l.y), (MARGIN, MARGIN));
-        assert_eq!(l.max_pan_x, 2000.0 + 2.0 * MARGIN - 800.0);
+        assert_eq!((l.x, l.y), (0.0, 0.0));
+        assert_eq!(l.max_pan_x, 2000.0 - 800.0);
 
         let l = PageLayout::place(800.0, 800.0, 500.0, 500.0, Zoom::Scale(4.0), (1e9, -50.0));
         assert_eq!(l.pan_x, l.max_pan_x);
         assert_eq!(l.pan_y, 0.0);
-        // Scrolled to the far right: the page's right edge sits one margin in.
-        assert_eq!(l.x + l.width(), 800.0 - MARGIN);
+        // Scrolled to the far right: the page's right edge meets the canvas edge.
+        assert_eq!(l.x + l.width(), 800.0);
     }
 
     #[test]
@@ -223,7 +219,7 @@ mod tests {
         let l = PageLayout::place(800.0, 600.0, 500.0, 500.0, Zoom::Scale(4.0), (500.0, 300.0));
         let (x0, y0, x1, y1) = l.visible(800.0, 600.0);
         assert_eq!((x1 - x0, y1 - y0), (800.0, 600.0));
-        assert_eq!(x0, 500.0 - MARGIN);
+        assert_eq!(x0, 500.0);
     }
 
     #[test]
