@@ -34,7 +34,10 @@ Built with GTK 4, libadwaita and Poppler.
   shows the page number, zoom level and rotation
 - **Rotation** in 90° steps: `r` / `l` for the current page, `R` / `L` for
   all pages
-- **Saving**: `s` writes changes (currently: page rotations) back into the
+- **Deleting pages**: with the thumbnails open, `Delete` removes the
+  highlighted page; `u` (or `Ctrl+Z`, or Undo in the note that appears)
+  brings back the last deleted page until the document is saved
+- **Saving**: `s` writes changes (page rotations and deletions) back into the
   PDF, only if there are any. The title shows “Edited” while changes are
   pending, and closing or quitting asks whether to save
 - **Text selection** with the mouse (drag; double-click for a word,
@@ -65,6 +68,8 @@ Built with GTK 4, libadwaita and Poppler.
 | `F`                       | Toggle between fitting the page's width and the whole page   |
 | `r` / `l`                 | Rotate the current page 90° right / left                     |
 | `R` / `L`                 | Rotate all pages 90° right / left                            |
+| `Delete`                  | Delete the page highlighted in the thumbnails                |
+| `u`                       | Bring back the last deleted page, until saved (also `Ctrl+Z`) |
 | `v`                       | Select the text of the current page                          |
 | `V`                       | Select the text of the whole document (also `Ctrl+A`)        |
 | `y`                       | Copy the selection (also `Ctrl+C`)                           |
@@ -104,10 +109,12 @@ file in a new window of the running instance.
 
 ## Saving
 
-Only page rotations can be changed and saved so far. Saving appends an
-incremental update to the PDF (via [lopdf](https://crates.io/crates/lopdf)):
+Page rotations and deleted pages can be saved. Rotations alone are saved as
+an incremental update to the PDF (via [lopdf](https://crates.io/crates/lopdf)):
 the original bytes stay untouched and only the modified page objects are
-added. The new file is first written next to the original and then atomically
+added. Deleting pages rewrites the whole file instead, so the deleted pages,
+and the images and fonts only they used, are really gone from it rather than
+just hidden behind an update. The new file is first written next to the original and then atomically
 replaces it, keeping its permissions and following symlinks. Read-only files
 are refused. After saving, the document is reloaded at the same page.
 
@@ -117,7 +124,11 @@ the file is written (a “Saving…” note appears if that takes a moment).
 Closing or quitting meanwhile waits for the write to finish.
 
 Encrypted PDFs stay encrypted: the appended update is encrypted with the
-file's existing key, so the password needed to open it does not change. The
+file's existing key, so the password needed to open it does not change. When
+pages are deleted, the rewritten file is encrypted anew with AES-256 and the
+same password. A file protected only by an owner password (one that opens
+without a password) cannot keep that protection when rewritten, so deleting
+its pages works only through Save As. The
 password is kept in memory only while the document is open.
 
 **Save As** (`S`) asks for a file name and folder and offers to encrypt the
@@ -125,8 +136,8 @@ PDF with a password (AES-256, entered twice). For an encrypted document the
 switch is on and its current password is filled in. Afterwards the window
 shows the new file; the original stays as it was. Replacing another existing
 file asks first. Without encryption and from an unencrypted source, the copy
-keeps the original bytes plus an incremental update, like Save; otherwise
-the PDF is written anew (decrypted, or encrypted with the new password).
+keeps the original bytes plus an incremental update, like Save (unless pages
+were deleted); otherwise the PDF is written anew (decrypted, or encrypted with the new password).
 
 ## Limitations
 
@@ -181,8 +192,8 @@ src/
 ├── main.rs       application entry point
 ├── viewer/       one document window
 │   ├── mod.rs        widgets, actions, keyboard, which commands are enabled
-│   ├── document.rs   the open PDF and its unsaved rotations
-│   ├── navigation.rs page turns, scrolling, zoom, rotation
+│   ├── document.rs   the open PDF and its unsaved edits (rotations, deleted pages)
+│   ├── navigation.rs page turns, scrolling, zoom, rotation, deleting pages
 │   ├── canvas.rs     mouse: text selection, context menu, scroll, pinch
 │   ├── draw.rs       page bitmap, selection and search highlights
 │   ├── find.rs       search bar and incremental search
@@ -195,7 +206,7 @@ src/
 ├── sidebar.rs    page thumbnail sidebar
 ├── selection.rs  selection model and text extraction (Poppler)
 ├── search.rs     text search and match navigation
-├── save.rs       writing PDFs: incremental updates, Save As, encryption (lopdf)
+├── save.rs       writing PDFs: incremental updates, rewrites, Save As, encryption (lopdf)
 ├── footer.rs     ratatui-style shortcut footer
 ├── dialogs.rs    help and about dialogs
 └── style.rs      stylesheet

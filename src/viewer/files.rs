@@ -97,7 +97,7 @@ impl Viewer {
     /// Write unsaved changes into the PDF (nothing if there are none), then
     /// call `then` with whether there are no unsaved changes left.
     pub(super) fn save(&self, then: impl FnOnce(&Self, bool) + 'static) {
-        let (file, name, changes, password) = {
+        let (file, name, edits, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
                 return then(self, true);
@@ -105,11 +105,11 @@ impl Viewer {
             (
                 doc.file.clone(),
                 doc.name.clone(),
-                doc.changes(),
+                doc.edits(),
                 doc.password.clone(),
             )
         };
-        if changes.is_empty() {
+        if edits.is_empty() {
             self.toast("No changes to save");
             return then(self, true);
         }
@@ -119,13 +119,13 @@ impl Viewer {
         };
 
         let job_password = password.clone();
-        let job = move || save::save_rotations(&path, &changes, job_password.as_deref());
+        let job = move || save::save(&path, &edits, job_password.as_deref());
         self.write_in_background(name.clone(), job, move |viewer, result| {
             if let Err(message) = result {
                 viewer.toast(&format!("Could not save “{name}”: {message}"));
                 return then(viewer, false);
             }
-            // Reload: the rotation now lives in the file itself.
+            // Reload: the edits now live in the file itself.
             let index = viewer.current_page().unwrap_or(0);
             match viewer.reload(&file, password.as_deref(), index) {
                 Ok(()) => viewer.toast(&format!("Saved “{name}”")),
@@ -392,12 +392,12 @@ impl Viewer {
     /// Save the document as `target`; asks first before replacing another
     /// existing file unless `confirmed`.
     fn save_as_to(&self, target: PathBuf, encrypt: Option<String>, confirmed: bool) {
-        let (file, changes, password) = {
+        let (file, edits, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
                 return;
             };
-            (doc.file.clone(), doc.changes(), doc.password.clone())
+            (doc.file.clone(), doc.edits(), doc.password.clone())
         };
         let Some(source) = file.path() else {
             return;
@@ -445,7 +445,7 @@ impl Viewer {
             save::save_as(
                 &source,
                 password.as_deref(),
-                &changes,
+                &edits,
                 &target,
                 job_encrypt.as_deref(),
             )

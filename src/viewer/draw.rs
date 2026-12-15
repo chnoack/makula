@@ -181,7 +181,7 @@ impl Viewer {
 
         // ---- search matches: yellow, the current one orange ----
         if let Some(search) = state.search.as_ref() {
-            let page_index = index as usize;
+            let page_index = doc.position() as usize;
             let matches = search.matches_on(page_index);
             if !matches.is_empty() {
                 let (w, h) = doc.page.size();

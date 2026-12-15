@@ -1,9 +1,10 @@
 //! Writing changes back into the PDF file, or into a new one (Save As).
 //!
-//! Changes are appended as an *incremental update* where possible: the
+//! Rotations are appended as an *incremental update* where possible: the
 //! original bytes are kept as they are and only the modified page objects are
-//! added at the end. Save As with a change of encryption rewrites the whole
-//! file instead. Either way the result is written to a temporary file next to
+//! added at the end. Deleting pages, and Save As with a change of encryption,
+//! rewrite the whole file instead, so deleted pages are really gone and not
+//! just hidden behind an update. Either way the result is written to a temporary file next to
 //! the target, which then atomically replaces it, so a failed save never
 //! leaves a broken PDF behind.
 
@@ -18,6 +19,22 @@ use lopdf::{
     Document, EncryptionState, EncryptionVersion, IncrementalDocument, LoadOptions, Object,
     ObjectId,
 };
+
+/// Unsaved changes to a document. Page indices count from 0 and refer to
+/// the file as it is on disk.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Edits {
+    /// `(page index, degrees clockwise)`; pages with 0° are skipped.
+    pub rotations: Vec<(usize, u16)>,
+    /// Pages to remove.
+    pub deleted: Vec<usize>,
+}
+
+impl Edits {
+    pub fn is_empty(&self) -> bool {
+        self.deleted.is_empty() && self.rotations.iter().all(|(_, d)| d % 360 == 0)
+    }
+}
 
 /// The PDF's own `/Rotate` of a page, following inheritance from the page tree.
 fn inherited_rotation(doc: &Document, page: ObjectId) -> i64 {
@@ -50,26 +67,32 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.makula-{}.tmp", std::process::id()))
 }
 
-/// Rotate pages of the PDF at `path` in place.
+/// Write `edits` into the PDF at `path`.
 ///
-/// `rotations` holds `(page index, degrees clockwise)` pairs; pages with
-/// 0° are skipped. `password` is needed for encrypted PDFs; the appended
-/// changes are encrypted like the rest of the file. Returns an error message
-/// suitable for the user.
-pub fn save_rotations(
-    path: &Path,
-    rotations: &[(usize, u16)],
-    password: Option<&str>,
-) -> Result<(), String> {
+/// `password` is needed for encrypted PDFs; they stay encrypted with it.
+/// Returns an error message suitable for the user.
+pub fn save(path: &Path, edits: &Edits, password: Option<&str>) -> Result<(), String> {
     let (path, permissions) = writable_target(path)?;
     let permissions = permissions.ok_or("The file no longer exists")?;
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
     let previous = load(&bytes, password)?;
-    let bytes = incremental(bytes, previous, rotations)?;
+    let bytes = if edits.deleted.is_empty() {
+        // The appended changes are encrypted like the rest of the file.
+        incremental(bytes, previous, &edits.rotations)?
+    } else if previous.was_encrypted() {
+        // Rewritten, the file needs its encryption anew. Without a password
+        // (an owner-only protected file) that would drop its protection.
+        let password = password
+            .filter(|p| !p.is_empty())
+            .ok_or("Pages of this protected file can only be deleted in a copy (Save As)")?;
+        rewrite(previous, edits, Some(password))?
+    } else {
+        rewrite(previous, edits, None)?
+    };
     write_atomically(&path, &bytes, Some(permissions))
 }
 
-/// Save the PDF at `source` with its unsaved `rotations` as `target`.
+/// Save the PDF at `source` with its unsaved `edits` as `target`.
 ///
 /// `password` opens `source` if it is encrypted. With `encrypt` the new file
 /// is encrypted with AES-256 and needs that password to be opened; without,
@@ -78,7 +101,7 @@ pub fn save_rotations(
 pub fn save_as(
     source: &Path,
     password: Option<&str>,
-    rotations: &[(usize, u16)],
+    edits: &Edits,
     target: &Path,
     encrypt: Option<&str>,
 ) -> Result<(), String> {
@@ -89,15 +112,15 @@ pub fn save_as(
     let bytes = fs::read(source).map_err(|e| e.to_string())?;
     let document = load(&bytes, password)?;
 
-    let bytes = if encrypt.is_none() && !document.was_encrypted() {
+    let bytes = if encrypt.is_none() && !document.was_encrypted() && edits.deleted.is_empty() {
         // Plain to plain: keep the original bytes, as Save does.
-        if rotations.iter().all(|(_, d)| d % 360 == 0) {
+        if edits.is_empty() {
             bytes
         } else {
-            incremental(bytes, document, rotations)?
+            incremental(bytes, document, &edits.rotations)?
         }
     } else {
-        rewrite(document, rotations, encrypt)?
+        rewrite(document, edits, encrypt)?
     };
     write_atomically(&target, &bytes, permissions)
 }
@@ -169,16 +192,26 @@ fn incremental(
 }
 
 /// Write the whole (decrypted) document anew, optionally encrypted.
-fn rewrite(
-    mut doc: Document,
-    rotations: &[(usize, u16)],
-    encrypt: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    for (id, rotate) in new_rotations(&doc, rotations)? {
+fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Vec<u8>, String> {
+    for (id, rotate) in new_rotations(&doc, &edits.rotations)? {
         doc.get_object_mut(id)
             .and_then(Object::as_dict_mut)
             .map_err(|e| e.to_string())?
             .set("Rotate", Object::Integer(rotate));
+    }
+    if !edits.deleted.is_empty() {
+        let n_pages = doc.get_pages().len();
+        if let Some(&page) = edits.deleted.iter().find(|&&i| i >= n_pages) {
+            return Err(format!("Page {} not found", page + 1));
+        }
+        if edits.deleted.len() >= n_pages {
+            return Err("A PDF needs at least one page".into());
+        }
+        let numbers: Vec<u32> = edits.deleted.iter().map(|&i| i as u32 + 1).collect();
+        // Removes the pages and every reference to them (outline entries,
+        // links), then everything only they used: images, fonts, contents.
+        doc.delete_pages(&numbers);
+        doc.prune_objects();
     }
     if let Some(password) = encrypt {
         // Encrypted files must have a file identifier.
@@ -270,6 +303,27 @@ mod tests {
         path
     }
 
+    fn turn(rotations: &[(usize, u16)]) -> Edits {
+        Edits {
+            rotations: rotations.to_vec(),
+            deleted: Vec::new(),
+        }
+    }
+
+    fn delete(deleted: &[usize]) -> Edits {
+        Edits {
+            rotations: Vec::new(),
+            deleted: deleted.to_vec(),
+        }
+    }
+
+    fn texts(path: &Path, password: Option<&str>) -> Vec<String> {
+        let doc = poppler_open(path, password).unwrap();
+        (0..doc.n_pages())
+            .map(|i| doc.page(i).unwrap().text().unwrap().trim().to_owned())
+            .collect()
+    }
+
     fn rotations(path: &Path) -> Vec<i64> {
         let doc = Document::load(path).unwrap();
         doc.get_pages()
@@ -291,7 +345,7 @@ mod tests {
         let path = sample("rotate");
         let original = fs::read(&path).unwrap();
 
-        save_rotations(&path, &[(0, 90), (2, 270)], None).unwrap();
+        save(&path, &turn(&[(0, 90), (2, 270)]), None).unwrap();
         assert_eq!(rotations(&path), vec![90, 0, 270]);
 
         // Incremental update: the original bytes are untouched.
@@ -307,7 +361,7 @@ mod tests {
         assert!(doc.page(2).unwrap().text().unwrap().contains("three"));
 
         // Saving again adds to the stored rotation.
-        save_rotations(&path, &[(0, 90)], None).unwrap();
+        save(&path, &turn(&[(0, 90)]), None).unwrap();
         assert_eq!(rotations(&path), vec![180, 0, 270]);
 
         fs::remove_file(&path).unwrap();
@@ -321,7 +375,7 @@ mod tests {
         fs::set_permissions(&path, perms.clone()).unwrap();
         let before = fs::read(&path).unwrap();
 
-        assert!(save_rotations(&path, &[(0, 90)], None).is_err());
+        assert!(save(&path, &turn(&[(0, 90)]), None).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
 
         #[allow(clippy::permissions_set_readonly_false)]
@@ -360,11 +414,11 @@ mod tests {
 
             // Without (or with a wrong) password nothing is written.
             let before = fs::read(&path).unwrap();
-            assert!(save_rotations(&path, &[(0, 90)], None).is_err());
-            assert!(save_rotations(&path, &[(0, 90)], Some("wrong")).is_err());
+            assert!(save(&path, &turn(&[(0, 90)]), None).is_err());
+            assert!(save(&path, &turn(&[(0, 90)]), Some("wrong")).is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
 
-            save_rotations(&path, &[(0, 90)], Some("secret")).unwrap();
+            save(&path, &turn(&[(0, 90)]), Some("secret")).unwrap();
 
             // Still encrypted, now rotated, text intact.
             assert!(
@@ -392,7 +446,7 @@ mod tests {
             eprintln!("qpdf not available, skipping");
             return;
         };
-        save_rotations(&path, &[(1, 90)], None).unwrap();
+        save(&path, &turn(&[(1, 90)]), None).unwrap();
         let doc = poppler_open(&path, None).unwrap();
         assert_eq!(doc.page(1).unwrap().size(), (400.0, 300.0));
         fs::remove_file(&path).unwrap();
@@ -405,14 +459,14 @@ mod tests {
         let target = source.with_extension("copy.pdf");
         let original = fs::read(&source).unwrap();
 
-        save_as(&source, None, &[], &target, None).unwrap();
+        save_as(&source, None, &turn(&[]), &target, None).unwrap();
         assert_eq!(
             fs::read(&target).unwrap(),
             original,
             "plain copy is byte-identical"
         );
 
-        save_as(&source, None, &[(2, 90)], &target, None).unwrap();
+        save_as(&source, None, &turn(&[(2, 90)]), &target, None).unwrap();
         assert_eq!(fs::read(&source).unwrap(), original);
         assert!(
             fs::read(&target).unwrap().starts_with(&original),
@@ -429,10 +483,10 @@ mod tests {
         let locked = source.with_extension("locked.pdf");
         let open = source.with_extension("open.pdf");
 
-        assert!(save_as(&source, None, &[], &locked, Some("")).is_err());
+        assert!(save_as(&source, None, &turn(&[]), &locked, Some("")).is_err());
         assert!(!locked.exists());
 
-        save_as(&source, None, &[(0, 270)], &locked, Some("pässwörd")).unwrap();
+        save_as(&source, None, &turn(&[(0, 270)]), &locked, Some("pässwörd")).unwrap();
         assert!(poppler_open(&locked, None).is_err(), "must need a password");
         assert!(poppler_open(&locked, Some("wrong")).is_err());
         let doc = poppler_open(&locked, Some("pässwörd")).unwrap();
@@ -455,7 +509,7 @@ mod tests {
         }
 
         // An encrypted source saved without encryption opens freely.
-        save_as(&locked, Some("pässwörd"), &[(1, 90)], &open, None).unwrap();
+        save_as(&locked, Some("pässwörd"), &turn(&[(1, 90)]), &open, None).unwrap();
         let doc = poppler_open(&open, None).unwrap();
         assert_eq!(doc.page(0).unwrap().size(), (400.0, 300.0));
         assert_eq!(doc.page(1).unwrap().size(), (400.0, 300.0));
@@ -463,7 +517,7 @@ mod tests {
 
         // Wrong source password: nothing is written.
         let other = source.with_extension("other.pdf");
-        assert!(save_as(&locked, Some("nope"), &[], &other, None).is_err());
+        assert!(save_as(&locked, Some("nope"), &turn(&[]), &other, None).is_err());
         assert!(!other.exists());
 
         for path in [&source, &locked, &open] {
@@ -474,7 +528,7 @@ mod tests {
     #[test]
     fn save_as_can_replace_the_source_itself() {
         let source = sample("as-self");
-        save_as(&source, None, &[(0, 90)], &source, Some("x")).unwrap();
+        save_as(&source, None, &turn(&[(0, 90)]), &source, Some("x")).unwrap();
         assert!(poppler_open(&source, None).is_err());
         assert_eq!(poppler_open(&source, Some("x")).unwrap().n_pages(), 3);
         fs::remove_file(&source).unwrap();
@@ -483,8 +537,73 @@ mod tests {
     #[test]
     fn leaves_no_temp_file_behind() {
         let path = sample("temp");
-        save_rotations(&path, &[(1, 180)], None).unwrap();
+        save(&path, &turn(&[(1, 180)]), None).unwrap();
         assert!(!temp_path(&fs::canonicalize(&path).unwrap()).exists());
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn deletes_pages_for_good() {
+        let path = sample("delete");
+        let mut edits = delete(&[1]);
+        edits.rotations = vec![(2, 90)];
+        save(&path, &edits, None).unwrap();
+        assert_eq!(texts(&path, None), ["one", "three"]);
+        assert_eq!(rotations(&path), vec![0, 90]);
+        // Rewritten, not appended to: the page's text is gone from the file.
+        let bytes = fs::read(&path).unwrap();
+        let doc = Document::load_mem(&bytes).unwrap();
+        assert_eq!(doc.get_pages().len(), 2);
+        assert_eq!(bytes.windows(9).filter(|w| w == b"startxref").count(), 1);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_delete_every_page() {
+        let path = sample("delete-all");
+        let before = fs::read(&path).unwrap();
+        assert!(save(&path, &delete(&[0, 1, 2]), None).is_err());
+        assert!(save(&path, &delete(&[3]), None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn deleting_keeps_encrypted_files_encrypted() {
+        let plain = sample("delete-encrypted");
+        let Some(path) = encrypt(&plain, "secret", "owner", "256") else {
+            eprintln!("qpdf not available, skipping");
+            return;
+        };
+        save(&path, &delete(&[0]), Some("secret")).unwrap();
+        assert!(poppler_open(&path, None).is_err());
+        assert_eq!(texts(&path, Some("secret")), ["two", "three"]);
+
+        fs::remove_file(&path).unwrap(); // the next file gets its name
+
+        // Owner-only protection cannot be kept by a rewrite: refuse, and
+        // leave it to Save As.
+        let Some(owner_only) = encrypt(&plain, "", "owner", "256") else {
+            return;
+        };
+        assert!(save(&owner_only, &delete(&[0]), None).is_err());
+        let copy = plain.with_extension("copy.pdf");
+        save_as(&owner_only, None, &delete(&[0]), &copy, None).unwrap();
+        assert_eq!(texts(&copy, None), ["two", "three"]);
+        for path in [&plain, &owner_only, &copy] {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn save_as_deletes_pages() {
+        let source = sample("as-delete");
+        let target = source.with_extension("out.pdf");
+        save_as(&source, None, &delete(&[0, 2]), &target, None).unwrap();
+        assert_eq!(texts(&target, None), ["two"]);
+        assert_eq!(texts(&source, None), ["one", "two", "three"]);
+        for path in [&source, &target] {
+            fs::remove_file(path).unwrap();
+        }
     }
 }

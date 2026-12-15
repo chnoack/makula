@@ -117,8 +117,8 @@ impl Viewer {
             state.search = match state.doc.as_ref() {
                 Some(doc) if !query.is_empty() => Some(Search::new(
                     query,
-                    doc.n_pages as usize,
-                    doc.page.index() as usize,
+                    doc.n_pages() as usize,
+                    doc.position() as usize,
                 )),
                 _ => None,
             };
@@ -157,7 +157,10 @@ impl Viewer {
                     let Some(index) = search.next_page() else {
                         break true;
                     };
-                    in_flight = Some((index, doc.background.find(index as i32, &search.query)));
+                    // Search positions are pages as shown; the worker
+                    // counts the pages of the file.
+                    let page = doc.pages.get(index).copied().unwrap_or(-1);
+                    in_flight = Some((index, doc.background.find(page, &search.query)));
                 }
                 let (index, pending) = in_flight.take().expect("set above");
                 let matches = match pending.poll(SLICE.saturating_sub(started.elapsed())) {
@@ -182,7 +185,7 @@ impl Viewer {
                     break true;
                 }
                 jump |= search.record(index, matches);
-                redraw |= index == doc.page.index() as usize;
+                redraw |= index == doc.position() as usize;
                 if search.is_done() {
                     break true;
                 }
@@ -206,6 +209,20 @@ impl Viewer {
         });
     }
 
+    /// Search again after pages were deleted or brought back: the matches
+    /// are counted by page position.
+    pub(super) fn restart_search(&self) {
+        let query = {
+            let mut state = self.0.state.borrow_mut();
+            let Some(search) = state.search.take() else {
+                return;
+            };
+            state.search_generation += 1;
+            search.query
+        };
+        self.start_search(&query);
+    }
+
     /// Stop searching and remove the highlights.
     pub(super) fn clear_search(&self) {
         {
@@ -220,7 +237,7 @@ impl Viewer {
     pub(super) fn search_step(&self, forward: bool) {
         let moved = {
             let mut state = self.0.state.borrow_mut();
-            let current = state.doc.as_ref().map_or(0, |d| d.page.index() as usize);
+            let current = state.doc.as_ref().map_or(0, |d| d.position() as usize);
             state
                 .search
                 .as_mut()

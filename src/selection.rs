@@ -113,8 +113,9 @@ impl Selection {
             .collect()
     }
 
-    /// The selected text, or `None` if nothing (or only whitespace) is selected.
-    pub fn text(&self, doc: &Document) -> Option<String> {
+    /// The selected text, or `None` if nothing (or only whitespace) is
+    /// selected. `pages` are the pages shown (deleted ones left out).
+    pub fn text(&self, doc: &Document, pages: &[i32]) -> Option<String> {
         let text = match *self {
             Selection::None => return None,
             Selection::Area {
@@ -131,22 +132,25 @@ impl Selection {
             }
             Selection::Page(index) => doc.page(index)?.text().map(|s| s.to_string()),
             Selection::Document => {
-                let pages: Vec<String> = (0..doc.n_pages())
-                    .filter_map(|i| doc.page(i)?.text().map(|s| s.to_string()))
+                let texts: Vec<String> = pages
+                    .iter()
+                    .filter_map(|&i| doc.page(i)?.text().map(|s| s.to_string()))
                     .collect();
-                Some(pages.join("\n\n"))
+                Some(texts.join("\n\n"))
             }
         }?;
         (!text.trim().is_empty()).then_some(text)
     }
 
-    /// Short human description for the footer status.
-    pub fn describe(&self, n_pages: i32) -> String {
+    /// Short human description for the footer status. `pages` are the pages
+    /// shown, so the page numbers match what the user sees.
+    pub fn describe(&self, pages: &[i32]) -> String {
+        let number = |page: i32| pages.binary_search(&page).map_or(page, |p| p as i32) + 1;
         match *self {
             Selection::None => String::new(),
-            Selection::Area { page, .. } => format!("Selection on page {}", page + 1),
-            Selection::Page(page) => format!("Page {} selected", page + 1),
-            Selection::Document => format!("All {n_pages} pages selected"),
+            Selection::Area { page, .. } => format!("Selection on page {}", number(page)),
+            Selection::Page(page) => format!("Page {} selected", number(page)),
+            Selection::Document => format!("All {} pages selected", pages.len()),
         }
     }
 }
@@ -165,9 +169,18 @@ mod tests {
 
     #[test]
     fn describe() {
-        assert_eq!(Selection::None.describe(3), "");
-        assert_eq!(Selection::Page(0).describe(3), "Page 1 selected");
-        assert_eq!(Selection::Document.describe(3), "All 3 pages selected");
+        assert_eq!(Selection::None.describe(&[0, 1, 2]), "");
+        assert_eq!(Selection::Page(0).describe(&[0, 1, 2]), "Page 1 selected");
+        assert_eq!(
+            Selection::Document.describe(&[0, 1, 2]),
+            "All 3 pages selected"
+        );
+        // With page 2 deleted, page 3 of the file is shown as page 2.
+        assert_eq!(Selection::Page(2).describe(&[0, 2]), "Page 2 selected");
+        assert_eq!(
+            Selection::Document.describe(&[0, 2]),
+            "All 2 pages selected"
+        );
     }
 }
 
@@ -202,14 +215,17 @@ mod pdf_tests {
         let (doc, path) = sample_document("text");
         assert_eq!(doc.n_pages(), 2);
 
-        assert_eq!(Selection::None.text(&doc), None);
+        assert_eq!(Selection::None.text(&doc, &[0, 1]), None);
 
-        let page = Selection::Page(0).text(&doc).unwrap();
+        let page = Selection::Page(0).text(&doc, &[0, 1]).unwrap();
         assert!(page.contains("Hello Makula") && page.contains("second line"));
         assert!(!page.contains("Page two"));
 
-        let all = Selection::Document.text(&doc).unwrap();
+        let all = Selection::Document.text(&doc, &[0, 1]).unwrap();
         assert!(all.contains("Hello Makula") && all.contains("the end"));
+        // Deleted pages are left out.
+        let kept = Selection::Document.text(&doc, &[1]).unwrap();
+        assert!(!kept.contains("Hello Makula") && kept.contains("the end"));
 
         // Drag across the first line only.
         let line = Selection::Area {
@@ -220,7 +236,7 @@ mod pdf_tests {
             y2: 65.0,
             granularity: Granularity::Glyph,
         };
-        let text = line.text(&doc).unwrap();
+        let text = line.text(&doc, &[0, 1]).unwrap();
         assert!(text.contains("Hello"), "{text:?}");
         assert!(!text.contains("second"), "{text:?}");
 
@@ -233,7 +249,7 @@ mod pdf_tests {
             y2: 55.0,
             granularity: Granularity::Word,
         };
-        assert_eq!(word.text(&doc).unwrap().trim(), "Hello");
+        assert_eq!(word.text(&doc, &[0, 1]).unwrap().trim(), "Hello");
 
         let _ = std::fs::remove_file(path);
     }

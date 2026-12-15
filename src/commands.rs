@@ -24,6 +24,8 @@ pub enum Command {
     RotatePageLeft,
     RotateAllRight,
     RotateAllLeft,
+    DeletePage,
+    UndoDelete,
     Search,
     SearchNext,
     SearchPrev,
@@ -43,7 +45,7 @@ pub enum Command {
 pub enum Group {
     Navigation,
     Zoom,
-    Rotation,
+    Pages,
     Search,
     Selection,
     Application,
@@ -54,7 +56,7 @@ impl Group {
         Group::Navigation,
         Group::Search,
         Group::Zoom,
-        Group::Rotation,
+        Group::Pages,
         Group::Selection,
         Group::Application,
     ];
@@ -65,7 +67,7 @@ impl Group {
         match self {
             Group::Navigation => "Navigation",
             Group::Zoom => "Zoom",
-            Group::Rotation => "Rotation",
+            Group::Pages => "Pages",
             Group::Search => "Search",
             Group::Selection => "Selection",
             Group::Application => "Application",
@@ -194,7 +196,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         command: Command::RotatePageRight,
         action: "rotate-page-right",
-        group: Group::Rotation,
+        group: Group::Pages,
         description: "Rotate the current page 90° clockwise",
         keys: &["r"],
         footer: Some(("r", "Rotate")),
@@ -202,7 +204,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         command: Command::RotatePageLeft,
         action: "rotate-page-left",
-        group: Group::Rotation,
+        group: Group::Pages,
         description: "Rotate the current page 90° counter-clockwise",
         keys: &["l"],
         footer: None,
@@ -210,7 +212,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         command: Command::RotateAllRight,
         action: "rotate-all-right",
-        group: Group::Rotation,
+        group: Group::Pages,
         description: "Rotate all pages 90° clockwise",
         keys: &["R"],
         footer: None,
@@ -218,9 +220,25 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         command: Command::RotateAllLeft,
         action: "rotate-all-left",
-        group: Group::Rotation,
+        group: Group::Pages,
         description: "Rotate all pages 90° counter-clockwise",
         keys: &["L"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::DeletePage,
+        action: "delete-page",
+        group: Group::Pages,
+        description: "Delete the page selected in the thumbnails (written to the file on save)",
+        keys: &["Delete"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::UndoDelete,
+        action: "undo-delete",
+        group: Group::Pages,
+        description: "Bring back the last deleted page (until saved)",
+        keys: &["u", "Ctrl+Z"],
         footer: None,
     },
     CommandInfo {
@@ -357,6 +375,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
             Key::s if shift => Some(SaveAs),
             Key::s => Some(Save),
             Key::q => Some(Quit),
+            Key::z if !shift => Some(UndoDelete),
             Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
             Key::minus | Key::KP_Subtract => Some(ZoomOut),
             Key::_0 | Key::KP_0 => Some(ZoomFit),
@@ -379,6 +398,8 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::l => Some(RotatePageLeft),
         Key::R => Some(RotateAllRight),
         Key::L => Some(RotateAllLeft),
+        Key::Delete | Key::KP_Delete => Some(DeletePage),
+        Key::u => Some(UndoDelete),
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
         Key::_0 | Key::KP_0 => Some(ZoomFit),
@@ -465,6 +486,10 @@ mod tests {
         );
         assert_eq!(for_key(Key::L, M::SHIFT_MASK), Some(Command::RotateAllLeft));
         assert_eq!(for_key(Key::Right, none), Some(Command::ScrollRight));
+        assert_eq!(for_key(Key::Delete, none), Some(Command::DeletePage));
+        assert_eq!(for_key(Key::KP_Delete, none), Some(Command::DeletePage));
+        assert_eq!(for_key(Key::u, none), Some(Command::UndoDelete));
+        assert_eq!(for_key(Key::z, M::CONTROL_MASK), Some(Command::UndoDelete));
     }
 
     #[test]
@@ -497,6 +522,8 @@ mod tests {
             Command::RotatePageLeft,
             Command::RotateAllRight,
             Command::RotateAllLeft,
+            Command::DeletePage,
+            Command::UndoDelete,
             Command::Search,
             Command::SearchNext,
             Command::SearchPrev,

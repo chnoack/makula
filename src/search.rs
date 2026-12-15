@@ -344,7 +344,11 @@ mod pdf_tests {
     #[test]
     fn rectangles_are_right_on_pages_rotated_in_the_file() {
         let path = sample_pdf("rotated");
-        crate::save::save_rotations(&path, &[(0, 90)], None).unwrap();
+        let edits = crate::save::Edits {
+            rotations: vec![(0, 90)],
+            deleted: Vec::new(),
+        };
+        crate::save::save(&path, &edits, None).unwrap();
         let page = open(&path).page(0).unwrap();
         let found = find_on_page(&page, "needle");
         assert_eq!(found.len(), 1);

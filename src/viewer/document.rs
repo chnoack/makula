@@ -1,19 +1,24 @@
-//! The open PDF: poppler document, current page and unsaved rotations.
+//! The open PDF: poppler document, current page and unsaved edits.
 
 use adw::prelude::*;
 use gtk::gio;
 
 use crate::rotation::Rotation;
+use crate::save::Edits;
 use crate::worker::Worker;
 
 pub(super) struct OpenDocument {
     pub(super) file: gio::File,
     pub(super) document: poppler::Document,
     pub(super) name: String,
-    pub(super) n_pages: i32,
+    /// The pages shown, in order, as indices into `document`: deleted pages
+    /// are left out until the document is saved. Always in ascending order.
+    pub(super) pages: Vec<i32>,
+    /// Deleted pages, most recent last, for undo.
+    pub(super) deleted: Vec<i32>,
     /// The page on screen. Kept alive so poppler can cache its text layout.
     pub(super) page: poppler::Page,
-    /// Extra rotation per page, set with r / l / R / L.
+    /// Extra rotation per page of `document`, set with r / l / R / L.
     pub(super) rotations: Vec<Rotation>,
     /// The password the document was opened with (encrypted PDFs only),
     /// kept in memory for saving and reloading.
@@ -57,25 +62,79 @@ impl OpenDocument {
             file: file.clone(),
             document,
             name,
-            n_pages,
+            pages: (0..n_pages).collect(),
+            deleted: Vec::new(),
             page,
             rotations: vec![Rotation::default(); n_pages.max(0) as usize],
             password: password.map(str::to_owned),
         })
     }
 
-    /// Unsaved changes, as `(page index, degrees clockwise)`.
-    pub(super) fn changes(&self) -> Vec<(usize, u16)> {
-        self.rotations
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.degrees() != 0)
-            .map(|(i, r)| (i, r.degrees()))
-            .collect()
+    /// Number of pages shown.
+    pub(super) fn n_pages(&self) -> i32 {
+        self.pages.len() as i32
+    }
+
+    /// Position of the current page among the pages shown.
+    pub(super) fn position(&self) -> i32 {
+        self.position_of(self.page.index()).unwrap_or(0)
+    }
+
+    /// Position of page `index` of `document` among the pages shown.
+    pub(super) fn position_of(&self, index: i32) -> Option<i32> {
+        self.pages.binary_search(&index).ok().map(|p| p as i32)
+    }
+
+    /// The page shown at `position`.
+    pub(super) fn page_at(&self, position: i32) -> Option<poppler::Page> {
+        let index = *self.pages.get(usize::try_from(position).ok()?)?;
+        self.document.page(index)
+    }
+
+    /// Hide the current page and show the next one (the previous one at
+    /// the end). Returns where it was; `None` for the last page left.
+    pub(super) fn delete_current(&mut self) -> Option<i32> {
+        if self.pages.len() < 2 {
+            return None;
+        }
+        let position = self.position();
+        self.deleted.push(self.pages.remove(position as usize));
+        let next = position.min(self.n_pages() - 1);
+        self.page = self.page_at(next)?;
+        Some(position)
+    }
+
+    /// Show the most recently deleted page again, as the current page.
+    /// Returns its position.
+    pub(super) fn undo_delete(&mut self) -> Option<i32> {
+        let index = self.deleted.pop()?;
+        let Err(position) = self.pages.binary_search(&index) else {
+            return None; // cannot happen: deleted pages are not shown
+        };
+        self.page = self.document.page(index)?;
+        self.pages.insert(position, index);
+        Some(position as i32)
+    }
+
+    /// Unsaved changes, for `save`.
+    pub(super) fn edits(&self) -> Edits {
+        let shown = |i: &usize| self.pages.binary_search(&(*i as i32)).is_ok();
+        Edits {
+            rotations: self
+                .rotations
+                .iter()
+                .enumerate()
+                .filter(|(i, r)| r.degrees() != 0 && shown(i))
+                .map(|(i, r)| (i, r.degrees()))
+                .collect(),
+            deleted: (0..self.document.n_pages().max(0) as usize)
+                .filter(|i| !shown(i))
+                .collect(),
+        }
     }
 
     pub(super) fn is_edited(&self) -> bool {
-        self.rotations.iter().any(|r| r.degrees() != 0)
+        !self.edits().is_empty()
     }
 
     pub(super) fn rotation(&self) -> Rotation {

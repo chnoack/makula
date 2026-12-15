@@ -5,6 +5,7 @@ use gtk::{gdk, glib};
 
 use super::Viewer;
 use crate::layout::{self, Zoom};
+use crate::selection::Selection;
 
 /// Minimum time between two page turns caused by scrolling.
 const SCROLL_COOLDOWN_US: i64 = 250_000;
@@ -15,7 +16,7 @@ const PAN_END: f64 = 1e9;
 
 impl Viewer {
     pub(super) fn current_page(&self) -> Option<i32> {
-        self.0.state.borrow().doc.as_ref().map(|d| d.page.index())
+        self.0.state.borrow().doc.as_ref().map(|d| d.position())
     }
 
     /// Turn to the page `target(current, n_pages)`, scrolled vertically to
@@ -26,12 +27,13 @@ impl Viewer {
             let Some(doc) = state.doc.as_mut() else {
                 return;
             };
-            let current = doc.page.index();
-            let index = target(current, doc.n_pages).clamp(0, doc.n_pages - 1);
+            let current = doc.position();
+            let n_pages = doc.n_pages();
+            let index = target(current, n_pages).clamp(0, n_pages - 1);
             if index == current {
                 return;
             }
-            let Some(page) = doc.document.page(index) else {
+            let Some(page) = doc.page_at(index) else {
                 return;
             };
             doc.page = page;
@@ -133,6 +135,62 @@ impl Viewer {
             self.0.sidebar.set_rotations(&doc.rotations);
         }
         self.0.force_render.set(true);
+        self.update_view();
+    }
+
+    /// Delete the current page (the one highlighted in the thumbnails).
+    /// Like rotations, this is an unsaved change until the document is saved.
+    pub(super) fn delete_page(&self) {
+        let position = {
+            let mut state = self.0.state.borrow_mut();
+            let Some(doc) = state.doc.as_mut() else {
+                return;
+            };
+            let index = doc.page.index();
+            let Some(position) = doc.delete_current() else {
+                return;
+            };
+            let on_page = match state.selection {
+                Selection::Area { page, .. } | Selection::Page(page) => page == index,
+                Selection::None | Selection::Document => false,
+            };
+            if on_page {
+                state.selection = Selection::None;
+            }
+            state.drag = None;
+            state.pan = (0.0, 0.0);
+            position
+        };
+        self.0.sidebar.remove(position as u32);
+        self.restart_search();
+        self.update_view();
+
+        let toast = adw::Toast::builder()
+            .title(format!("Page {} deleted", position + 1))
+            .button_label("_Undo")
+            .action_name("win.undo-delete")
+            .timeout(5)
+            .build();
+        self.0.toasts.add_toast(toast);
+    }
+
+    /// Bring back the most recently deleted page.
+    pub(super) fn undo_delete(&self) {
+        let (position, index) = {
+            let mut state = self.0.state.borrow_mut();
+            let Some(doc) = state.doc.as_mut() else {
+                return;
+            };
+            let Some(position) = doc.undo_delete() else {
+                return;
+            };
+            let index = doc.page.index();
+            state.drag = None;
+            state.pan = (0.0, 0.0);
+            (position, index)
+        };
+        self.0.sidebar.insert(position as u32, index as u32);
+        self.restart_search();
         self.update_view();
     }
 

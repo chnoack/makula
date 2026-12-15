@@ -119,13 +119,15 @@ impl Sidebar {
             cell.append(&area);
             cell.append(&label);
             item.set_child(Some(&cell));
+            // Deleting or restoring a page moves the ones after it.
+            item.connect_position_notify(update_label);
         });
 
         let weak = Rc::downgrade(&state);
         factory.connect_bind(move |_, item| {
             let Some(state) = weak.upgrade() else { return };
             let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
-            let (Some(index), Some((area, label))) = (item_index(item), item_widgets(item)) else {
+            let (Some(index), Some((area, _))) = (item_index(item), item_widgets(item)) else {
                 return;
             };
             let rotation = state.rotation(index);
@@ -136,7 +138,7 @@ impl Sidebar {
                 });
             area.set_content_width(w);
             area.set_content_height(h);
-            label.set_label(&(index + 1).to_string());
+            update_label(item);
 
             let weak = Rc::downgrade(&state);
             area.set_draw_func(move |area, cr, w, h| {
@@ -209,7 +211,9 @@ impl Sidebar {
         state.document.replace(Some(document.clone()));
         state.rotations.replace(rotations.to_vec());
 
-        let labels: Vec<String> = (1..=document.n_pages()).map(|n| n.to_string()).collect();
+        // Each item names its page of `document`: deleting pages moves the
+        // items but never changes which page an item shows.
+        let labels: Vec<String> = (0..document.n_pages()).map(|n| n.to_string()).collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         state.syncing.set(true);
         self.pages.splice(0, self.pages.n_items(), &labels);
@@ -244,6 +248,20 @@ impl Sidebar {
         }
     }
 
+    /// Hide the thumbnail at `position` (a deleted page).
+    pub fn remove(&self, position: u32) {
+        self.state.syncing.set(true);
+        self.pages.remove(position);
+        self.state.syncing.set(false);
+    }
+
+    /// Show page `index` of the document again, at `position`.
+    pub fn insert(&self, position: u32, index: u32) {
+        self.state.syncing.set(true);
+        self.pages.splice(position, 0, &[&index.to_string()]);
+        self.state.syncing.set(false);
+    }
+
     /// Highlight the current page and scroll it into view.
     pub fn select(&self, index: u32) {
         if index >= self.pages.n_items() {
@@ -257,9 +275,18 @@ impl Sidebar {
     }
 }
 
+/// The page of the document an item shows.
 fn item_index(item: &gtk::ListItem) -> Option<u32> {
     let label = item.item()?.downcast::<gtk::StringObject>().ok()?.string();
-    label.parse::<u32>().ok()?.checked_sub(1)
+    label.parse::<u32>().ok()
+}
+
+/// Number the thumbnail by its position: the page number as shown.
+fn update_label(item: &gtk::ListItem) {
+    let position = item.position();
+    if let (true, Some((_, label))) = (position != gtk::INVALID_LIST_POSITION, item_widgets(item)) {
+        label.set_label(&(position + 1).to_string());
+    }
 }
 
 fn item_widgets(item: &gtk::ListItem) -> Option<(gtk::DrawingArea, gtk::Label)> {
