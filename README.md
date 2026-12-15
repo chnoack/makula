@@ -2,60 +2,105 @@
 
 A clean, native PDF previewer for Linux, written in Rust. Makula runs natively
 on Wayland (developed on [niri](https://github.com/YaLTeR/niri)) and takes its
-look from Apple's Preview: a quiet header bar, the page as a sheet of paper
-with a soft shadow on a neutral canvas, and nothing else.
+look from Apple's Preview: a quiet header bar, one page filling the view on a
+neutral canvas, an optional thumbnail sidebar, and no menu bar. The canvas
+follows the system's light or dark style.
 
 Built with GTK 4, libadwaita and Poppler.
 
-## Phase 1: basic functionality
+## Features
 
-- One preview view showing one page of a multi-page PDF, fit to the window
-- Page turns forwards and backwards (keyboard, scroll wheel, header buttons)
-- Zoom with `+` / `-` (header buttons, Ctrl+scroll and pinch work too), with panning when zoomed in
-- Rotation in 90° steps with `r` / `l` (current page) and `R` / `L` (all pages)
-- `s` saves changes back into the PDF. The file is only written if something changed; the title shows “Edited” until then, and quitting or closing the window asks whether to save. Changes are appended as an incremental update (the original bytes stay untouched) via a temporary file that atomically replaces the original
-- Text selection with the mouse (drag; double-click for a word, triple-click for a line)
-- Copy to the system clipboard (mouse selections also go to the primary selection for middle-click paste)
-- A ratatui-style footer listing the shortcuts. Every entry is clickable, so each keyboard command also works with the mouse
-- Help (`?`) and About (`i`) modals
-- No menu bar
+- **Single-page view**: the page fills the window from edge to edge
+  (top to bottom for portrait pages), centred on a grey canvas
+- **Page turning**: keyboard, scroll wheel or touchpad, header buttons
+- **Thumbnail sidebar** like Preview's (`m`): click a thumbnail to go to
+  that page; while it is open, `↑` / `↓` move page by page. Thumbnails are
+  rendered lazily in the background, only for the pages on screen
+- **Zoom**: `+` / `-` step from 10 % to 800 %, `0` fits the page again;
+  header buttons, Ctrl+scroll and touchpad pinch work too. Zoomed pages can
+  be panned with the arrow keys, the scroll wheel or the touchpad. The header
+  shows the page number, zoom level and rotation
+- **Rotation** in 90° steps: `r` / `l` for the current page, `R` / `L` for
+  all pages
+- **Saving**: `s` writes changes (currently: page rotations) back into the
+  PDF, only if there are any. The title shows “Edited” while changes are
+  pending, and closing or quitting asks whether to save
+- **Text selection** with the mouse (drag; double-click for a word,
+  triple-click for a line), or `v` / `V` for the text of the current page /
+  the whole document, highlighted in blue
+- **Copy** with `y` to the clipboard; mouse selections also go to the
+  primary selection for middle-click paste
+- **ratatui-style footer** listing the main shortcuts. Every entry is
+  clickable, so these commands also work with the mouse. The right side shows
+  what is selected
+- **Right-click menu** with copy, selection, zoom, rotation and save
+- **Help** (`?`) and **About** (`i`) dialogs
 
 ## Keyboard
 
-| Key                      | Action                                   |
-|--------------------------|------------------------------------------|
-| `Page Down`, `Ctrl+F`    | Next page (also `Space`)                 |
-| `Page Up`, `Ctrl+B`      | Previous page (also `Shift+Space`)       |
-| `↑ ↓ ← →`, `j` `k`       | Scroll a zoomed page; turn pages when it fits |
-| `Home` / `End`, `g` / `G`| First / last page                        |
-| `+` / `-`                | Zoom in / out (10 %–800 %; also `=`, `Ctrl++`, `Ctrl+-`) |
-| `0`                      | Fit the page to the window               |
-| `r` / `l`                | Rotate the current page 90° right / left |
-| `R` / `L`                | Rotate all pages 90° right / left        |
-| `v`                      | Select the text layer of the current page|
-| `V`                      | Select the text layer of the whole document |
-| `y`                      | Copy the selection (also `Ctrl+C`)       |
-| `Esc`                    | Clear the selection                      |
-| `o`                      | Open a document                          |
-| `s`                      | Save changes (rotation) into the PDF — only if there are any |
-| `?`                      | Navigation and shortcut help             |
-| `i`                      | Application information                  |
-| `q`                      | Quit (asks to save unsaved changes)      |
+| Key                       | Action                                                       |
+|---------------------------|--------------------------------------------------------------|
+| `Page Down`, `Ctrl+F`     | Next page (also `Space`)                                     |
+| `Page Up`, `Ctrl+B`       | Previous page (also `Shift+Space`)                           |
+| `↑` `↓`, `j` `k`          | Scroll a zoomed page, turning the page at its ends; turn pages when the page fits; move between pages while the thumbnails are shown |
+| `←` `→`                   | Scroll a zoomed page sideways; turn pages when the page fits |
+| `Home` / `End`, `g` / `G` | First / last page                                            |
+| `m`                       | Show / hide the page thumbnails                              |
+| `+` / `-`                 | Zoom in / out (also `=`, keypad `+` `-`, `Ctrl++`, `Ctrl+-`) |
+| `0`                       | Fit the page to the window (also `Ctrl+0`)                   |
+| `r` / `l`                 | Rotate the current page 90° right / left                     |
+| `R` / `L`                 | Rotate all pages 90° right / left                            |
+| `v`                       | Select the text of the current page                          |
+| `V`                       | Select the text of the whole document (also `Ctrl+A`)        |
+| `y`                       | Copy the selection (also `Ctrl+C`)                           |
+| `Esc`                     | Close the thumbnails; otherwise clear the selection          |
+| `o`                       | Open a document (also `Ctrl+O`)                              |
+| `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
+| `?`                       | Navigation and shortcut help                                 |
+| `i`                       | Application information                                      |
+| `q`                       | Quit, asking to save unsaved changes (also `Ctrl+Q`)         |
 
-## Mouse
+## Mouse and touchpad
 
-| Gesture             | Action                         |
-|---------------------|--------------------------------|
-| Drag on the page    | Select text                    |
-| Double/triple-click | Select a word / a line         |
-| Click               | Clear the selection            |
-| Scroll wheel        | Turn pages, or pan when zoomed in |
-| Ctrl+scroll, pinch  | Zoom around the pointer        |
-| Header buttons      | Rotate page left/right, zoom out/in, previous/next page |
-| Right-click         | Also: zoom and rotate the page or all pages |
-| Right-click         | Copy / Select Page / Select All|
-| Footer entries      | Run the listed command         |
-| Drop a file         | Open it                        |
+| Gesture                  | Action                                                   |
+|--------------------------|----------------------------------------------------------|
+| Drag on the page         | Select text                                              |
+| Double / triple click    | Select a word / a line                                   |
+| Click on the page        | Clear the selection                                      |
+| Scroll                   | Turn pages; pan when zoomed in (a wheel turns the page at the edge) |
+| Shift + wheel            | Pan sideways when zoomed in                              |
+| Ctrl + scroll, pinch     | Zoom around the pointer                                  |
+| Click a thumbnail        | Go to that page                                          |
+| Right-click on the page  | Copy, select page / all, zoom, rotate page / all pages, save |
+| Header buttons           | Left: thumbnails, open, save. Right: rotate left / right, zoom out / in, previous / next page |
+| Footer entries           | Run the listed command                                   |
+| Drop a PDF on the window | Open it                                                  |
+
+## Opening files
+
+```sh
+makula document.pdf            # one window per file: makula a.pdf b.pdf
+```
+
+Files can also be opened with `o` or by dropping them on the window. Makula
+runs as a single instance: launching it again while it is running opens the
+file in a new window of the running instance.
+
+## Saving
+
+Only page rotations can be changed and saved so far. Saving appends an
+incremental update to the PDF (via [lopdf](https://crates.io/crates/lopdf)):
+the original bytes stay untouched and only the modified page objects are
+added. The new file is first written next to the original and then atomically
+replaces it, keeping its permissions and following symlinks. Read-only files
+are refused. After saving, the document is reloaded at the same page.
+
+## Limitations
+
+- Password-protected PDFs cannot be opened.
+- Only local files can be saved.
+- On Wayland, copied text is owned by Makula: without a clipboard manager it
+  is no longer available after Makula quits.
 
 ## Building
 
@@ -85,15 +130,19 @@ install -Dm644 data/io.github.makula.Makula.desktop ~/.local/share/applications/
 ```
 src/
 ├── main.rs       application entry point
-├── viewer.rs     window, page canvas, rendering, mouse handling
+├── viewer.rs     window, page canvas, scrolling, zoom, mouse handling
 ├── commands.rs   the one table of commands, key bindings and help texts
-├── selection.rs  selection model and text extraction (Poppler)
-├── layout.rs     zoom, page fitting and coordinate conversion
+├── layout.rs     zoom steps, page placement and coordinate conversion
 ├── rotation.rs   90° page rotation maths
+├── render.rs     page rendering (shared by page view and thumbnails)
+├── sidebar.rs    page thumbnail sidebar
+├── selection.rs  selection model and text extraction (Poppler)
 ├── save.rs       writing changes back into the PDF (lopdf, incremental update)
 ├── footer.rs     ratatui-style shortcut footer
-├── dialogs.rs    help and about modals
+├── dialogs.rs    help and about dialogs
 └── style.rs      stylesheet
+data/
+└── io.github.makula.Makula.desktop   desktop entry
 ```
 
 ## License
