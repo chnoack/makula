@@ -171,6 +171,13 @@ impl Viewer {
             }
         });
 
+        let weak = viewer.weak();
+        viewer.0.sidebar.connect_page_moved(move |from, to| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.move_page(from as i32, to as i32);
+            }
+        });
+
         viewer.setup_search();
         viewer.setup_actions();
         viewer.setup_keyboard();
@@ -318,7 +325,7 @@ impl Viewer {
                 }
             }
             Command::DeletePage => self.delete_page(),
-            Command::UndoDelete => self.undo_delete(),
+            Command::Undo => self.undo(),
             Command::SelectDocument => self.set_selection(Selection::Document),
             // Esc closes the thumbnails first, then clears the selection.
             Command::ClearSelection if self.0.search_bar.is_search_mode() => {
@@ -442,7 +449,7 @@ impl Viewer {
             (Some(found), Some(search)) if state.selection.is_none() => {
                 format!("“{}”: {found}", search.query)
             }
-            _ => state.selection.describe(&doc.pages),
+            _ => state.selection.describe(doc.pages.as_slice()),
         };
         self.0.footer.set_status(&status);
     }
@@ -466,7 +473,7 @@ impl Viewer {
             Command::DeletePage => {
                 self.0.split.shows_sidebar() && doc.n_pages() > 1 && !self.0.saving.get()
             }
-            Command::UndoDelete => !doc.deleted.is_empty() && !self.0.saving.get(),
+            Command::Undo => doc.pages.can_undo() && !self.0.saving.get(),
             Command::ZoomIn => scale < layout::MAX_SCALE,
             Command::ZoomOut => scale > layout::MIN_SCALE,
             Command::ZoomFit => state.zoom != Zoom::Fit,

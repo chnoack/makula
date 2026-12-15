@@ -34,11 +34,13 @@ Built with GTK 4, libadwaita and Poppler.
   shows the page number, zoom level and rotation
 - **Rotation** in 90° steps: `r` / `l` for the current page, `R` / `L` for
   all pages
-- **Deleting pages**: with the thumbnails open, `Delete` removes the
-  highlighted page; `u` (or `Ctrl+Z`, or Undo in the note that appears)
-  brings back the last deleted page until the document is saved
-- **Saving**: `s` writes changes (page rotations and deletions) back into the
-  PDF, only if there are any. The title shows “Edited” while changes are
+- **Deleting and reordering pages**: with the thumbnails open, `Delete`
+  removes the highlighted page, and dragging a thumbnail moves its page
+  (the list scrolls when dragging near its edge). `u` (or `Ctrl+Z`, or Undo
+  in the note after deleting) undoes the last deletion or move, until the
+  document is saved
+- **Saving**: `s` writes changes (page rotations, deletions and the new page
+  order) back into the PDF, only if there are any. The title shows “Edited” while changes are
   pending, and closing or quitting asks whether to save
 - **Text selection** with the mouse (drag; double-click for a word,
   triple-click for a line), or `v` / `V` for the text of the current page /
@@ -69,7 +71,7 @@ Built with GTK 4, libadwaita and Poppler.
 | `r` / `l`                 | Rotate the current page 90° right / left                     |
 | `R` / `L`                 | Rotate all pages 90° right / left                            |
 | `Delete`                  | Delete the page highlighted in the thumbnails                |
-| `u`                       | Bring back the last deleted page, until saved (also `Ctrl+Z`) |
+| `u`                       | Undo the last page deletion or move, until saved (also `Ctrl+Z`) |
 | `v`                       | Select the text of the current page                          |
 | `V`                       | Select the text of the whole document (also `Ctrl+A`)        |
 | `y`                       | Copy the selection (also `Ctrl+C`)                           |
@@ -93,6 +95,7 @@ Built with GTK 4, libadwaita and Poppler.
 | Ctrl + scroll, pinch     | Zoom around the pointer                                  |
 | Click a thumbnail        | Go to that page                                          |
 | Right-click on the page  | Copy, select page / all, zoom (incl. fit page / width), rotate page / all pages, save, save as |
+| Drag a thumbnail         | Move its page: dropped on the upper half of another thumbnail it goes before that page, on the lower half after it |
 | Header buttons           | Left: thumbnails, open, save. Right: rotate left / right, zoom out / in, previous / next page |
 | Footer entries           | Run the listed command                                   |
 | Drop a PDF on the window | Open it                                                  |
@@ -109,12 +112,16 @@ file in a new window of the running instance.
 
 ## Saving
 
-Page rotations and deleted pages can be saved. Rotations alone are saved as
-an incremental update to the PDF (via [lopdf](https://crates.io/crates/lopdf)):
+Page rotations, deleted pages and a new page order can be saved. Rotations
+and reordering are saved as an incremental update to the PDF (via [lopdf](https://crates.io/crates/lopdf)):
 the original bytes stay untouched and only the modified page objects are
 added. Deleting pages rewrites the whole file instead, so the deleted pages,
 and the images and fonts only they used, are really gone from it rather than
-just hidden behind an update. The new file is first written next to the original and then atomically
+just hidden behind an update. A new page order replaces the page tree with
+one flat list of pages; what a page inherited from its old parent nodes
+(fonts and other resources, page size, rotation) is copied into the page, so
+it looks the same afterwards. Links and bookmarks keep pointing at their
+pages wherever they move. The new file is first written next to the original and then atomically
 replaces it, keeping its permissions and following symlinks. Read-only files
 are refused. After saving, the document is reloaded at the same page.
 
@@ -192,8 +199,8 @@ src/
 ├── main.rs       application entry point
 ├── viewer/       one document window
 │   ├── mod.rs        widgets, actions, keyboard, which commands are enabled
-│   ├── document.rs   the open PDF and its unsaved edits (rotations, deleted pages)
-│   ├── navigation.rs page turns, scrolling, zoom, rotation, deleting pages
+│   ├── document.rs   the open PDF, its unsaved edits and the page order with undo
+│   ├── navigation.rs page turns, scrolling, zoom, rotation, deleting and moving pages
 │   ├── canvas.rs     mouse: text selection, context menu, scroll, pinch
 │   ├── draw.rs       page bitmap, selection and search highlights
 │   ├── find.rs       search bar and incremental search
@@ -203,7 +210,7 @@ src/
 ├── rotation.rs   90° page rotation maths
 ├── render.rs     page rendering (shared by page view and thumbnails)
 ├── worker.rs     rendering and search threads with their own Poppler instance
-├── sidebar.rs    page thumbnail sidebar
+├── sidebar.rs    page thumbnail sidebar, drag and drop of pages
 ├── selection.rs  selection model and text extraction (Poppler)
 ├── search.rs     text search and match navigation
 ├── save.rs       writing PDFs: incremental updates, rewrites, Save As, encryption (lopdf)

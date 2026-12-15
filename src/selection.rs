@@ -145,7 +145,13 @@ impl Selection {
     /// Short human description for the footer status. `pages` are the pages
     /// shown, so the page numbers match what the user sees.
     pub fn describe(&self, pages: &[i32]) -> String {
-        let number = |page: i32| pages.binary_search(&page).map_or(page, |p| p as i32) + 1;
+        let number = |page: i32| {
+            pages
+                .iter()
+                .position(|&p| p == page)
+                .map_or(page, |p| p as i32)
+                + 1
+        };
         match *self {
             Selection::None => String::new(),
             Selection::Area { page, .. } => format!("Selection on page {}", number(page)),

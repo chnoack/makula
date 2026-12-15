@@ -1,6 +1,7 @@
 //! Writing changes back into the PDF file, or into a new one (Save As).
 //!
-//! Rotations are appended as an *incremental update* where possible: the
+//! Rotations and a new page order are appended as an *incremental update*
+//! where possible: the
 //! original bytes are kept as they are and only the modified page objects are
 //! added at the end. Deleting pages, and Save As with a change of encryption,
 //! rewrite the whole file instead, so deleted pages are really gone and not
@@ -9,6 +10,7 @@
 //! leaves a broken PDF behind.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs::{self, Permissions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,8 +18,8 @@ use std::sync::Arc;
 
 use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
 use lopdf::{
-    Document, EncryptionState, EncryptionVersion, IncrementalDocument, LoadOptions, Object,
-    ObjectId,
+    Dictionary, Document, EncryptionState, EncryptionVersion, IncrementalDocument, LoadOptions,
+    Object, ObjectId,
 };
 
 /// Unsaved changes to a document. Page indices count from 0 and refer to
@@ -28,35 +30,41 @@ pub struct Edits {
     pub rotations: Vec<(usize, u16)>,
     /// Pages to remove.
     pub deleted: Vec<usize>,
+    /// The new order of the pages that are kept, if it changed.
+    pub order: Option<Vec<usize>>,
 }
 
 impl Edits {
     pub fn is_empty(&self) -> bool {
-        self.deleted.is_empty() && self.rotations.iter().all(|(_, d)| d % 360 == 0)
+        self.deleted.is_empty()
+            && self.order.is_none()
+            && self.rotations.iter().all(|(_, d)| d % 360 == 0)
     }
+}
+
+/// Page attributes that pages inherit from the page tree (PDF 32000, 7.7.3.4).
+const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
+
+/// Attribute `key` of a page, following inheritance from the page tree.
+fn inherited<'a>(doc: &'a Document, page: ObjectId, key: &str) -> Option<&'a Object> {
+    let mut id = page;
+    // The page tree is shallow; the limit only guards against broken files.
+    for _ in 0..64 {
+        let dict = doc.get_dictionary(id).ok()?;
+        if let Ok(value) = dict.get(key.as_bytes()) {
+            return Some(value);
+        }
+        id = dict.get(b"Parent").and_then(Object::as_reference).ok()?;
+    }
+    None
 }
 
 /// The PDF's own `/Rotate` of a page, following inheritance from the page tree.
 fn inherited_rotation(doc: &Document, page: ObjectId) -> i64 {
-    let mut id = page;
-    // The page tree is shallow; the limit only guards against broken files.
-    for _ in 0..64 {
-        let Ok(dict) = doc.get_dictionary(id) else {
-            return 0;
-        };
-        if let Ok(rotate) = dict.get(b"Rotate") {
-            return doc
-                .dereference(rotate)
-                .ok()
-                .and_then(|(_, o)| o.as_i64().ok())
-                .unwrap_or(0);
-        }
-        match dict.get(b"Parent").and_then(Object::as_reference) {
-            Ok(parent) => id = parent,
-            Err(_) => return 0,
-        }
-    }
-    0
+    inherited(doc, page, "Rotate")
+        .and_then(|rotate| doc.dereference(rotate).ok())
+        .and_then(|(_, o)| o.as_i64().ok())
+        .unwrap_or(0)
 }
 
 fn temp_path(path: &Path) -> PathBuf {
@@ -78,7 +86,7 @@ pub fn save(path: &Path, edits: &Edits, password: Option<&str>) -> Result<(), St
     let previous = load(&bytes, password)?;
     let bytes = if edits.deleted.is_empty() {
         // The appended changes are encrypted like the rest of the file.
-        incremental(bytes, previous, &edits.rotations)?
+        incremental(bytes, previous, edits)?
     } else if previous.was_encrypted() {
         // Rewritten, the file needs its encryption anew. Without a password
         // (an owner-only protected file) that would drop its protection.
@@ -117,7 +125,7 @@ pub fn save_as(
         if edits.is_empty() {
             bytes
         } else {
-            incremental(bytes, document, &edits.rotations)?
+            incremental(bytes, document, edits)?
         }
     } else {
         rewrite(document, edits, encrypt)?
@@ -150,41 +158,103 @@ fn load(bytes: &[u8], password: Option<&str>) -> Result<Document, String> {
     Document::load_mem_with_options(bytes, options).map_err(|e| e.to_string())
 }
 
-/// Pages to rotate as `(page object, new /Rotate)`.
-fn new_rotations(
-    doc: &Document,
-    rotations: &[(usize, u16)],
-) -> Result<Vec<(ObjectId, i64)>, String> {
+/// The page objects of the pages `indices`.
+fn page_ids(doc: &Document, indices: &[usize]) -> Result<Vec<ObjectId>, String> {
     let pages = doc.get_pages();
-    rotations
+    indices
         .iter()
-        .filter(|(_, d)| d % 360 != 0)
-        .map(|&(index, degrees)| {
-            let &id = pages
+        .map(|&index| {
+            pages
                 .get(&(index as u32 + 1))
-                .ok_or_else(|| format!("Page {} not found", index + 1))?;
-            let rotate = (inherited_rotation(doc, id) + degrees as i64).rem_euclid(360);
-            Ok((id, rotate))
+                .copied()
+                .ok_or_else(|| format!("Page {} not found", index + 1))
         })
         .collect()
 }
 
-/// Append the rotations to `bytes` as an incremental update.
-fn incremental(
-    bytes: Vec<u8>,
-    previous: Document,
-    rotations: &[(usize, u16)],
-) -> Result<Vec<u8>, String> {
-    let changes = new_rotations(&previous, rotations)?;
+/// The page objects and page tree nodes changed by `rotations` (page
+/// objects and degrees) and a new page `order`, in their new versions.
+///
+/// A new order replaces the page tree with one flat list of pages under the
+/// root node. Attributes the pages inherited from their old parents are
+/// copied into them, so they look the same afterwards.
+fn changed_pages(
+    doc: &Document,
+    rotations: &[(ObjectId, u16)],
+    order: Option<&[ObjectId]>,
+) -> Result<BTreeMap<ObjectId, Dictionary>, String> {
+    let error = |e: lopdf::Error| e.to_string();
+    let mut changed: BTreeMap<ObjectId, Dictionary> = BTreeMap::new();
+    fn edit<'a>(
+        doc: &Document,
+        changed: &'a mut BTreeMap<ObjectId, Dictionary>,
+        id: ObjectId,
+    ) -> Result<&'a mut Dictionary, String> {
+        Ok(match changed.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let dict = doc.get_dictionary(id).map_err(|e| e.to_string())?;
+                entry.insert(dict.clone())
+            }
+        })
+    }
+
+    if let Some(order) = order {
+        let root = doc
+            .catalog()
+            .and_then(|catalog| catalog.get(b"Pages"))
+            .and_then(Object::as_reference)
+            .map_err(error)?;
+        for &page in order {
+            let own = doc.get_dictionary(page).map_err(error)?;
+            let missing: Vec<(&str, Object)> = INHERITABLE
+                .iter()
+                .filter(|key| !own.has(key.as_bytes()))
+                .filter_map(|&key| Some((key, inherited(doc, page, key)?.clone())))
+                .collect();
+            let dict = edit(doc, &mut changed, page)?;
+            for (key, value) in missing {
+                dict.set(key, value);
+            }
+            dict.set("Parent", Object::Reference(root));
+        }
+        let kids = order.iter().map(|&id| Object::Reference(id)).collect();
+        let tree = edit(doc, &mut changed, root)?;
+        tree.set("Kids", Object::Array(kids));
+        tree.set("Count", Object::Integer(order.len() as i64));
+    }
+
+    for &(page, degrees) in rotations.iter().filter(|(_, d)| d % 360 != 0) {
+        let rotate = (inherited_rotation(doc, page) + i64::from(degrees)).rem_euclid(360);
+        edit(doc, &mut changed, page)?.set("Rotate", Object::Integer(rotate));
+    }
+    Ok(changed)
+}
+
+/// `edits.rotations` with page objects instead of page indices.
+fn rotation_ids(doc: &Document, edits: &Edits) -> Result<Vec<(ObjectId, u16)>, String> {
+    let indices: Vec<usize> = edits.rotations.iter().map(|&(i, _)| i).collect();
+    let ids = page_ids(doc, &indices)?;
+    Ok(ids
+        .into_iter()
+        .zip(edits.rotations.iter().map(|&(_, d)| d))
+        .collect())
+}
+
+/// Append rotations and a new page order (not deletions) to `bytes` as an
+/// incremental update.
+fn incremental(bytes: Vec<u8>, previous: Document, edits: &Edits) -> Result<Vec<u8>, String> {
+    debug_assert!(edits.deleted.is_empty());
+    let order = edits
+        .order
+        .as_deref()
+        .map(|order| page_ids(&previous, order))
+        .transpose()?;
+    let rotations = rotation_ids(&previous, edits)?;
+    let changed = changed_pages(&previous, &rotations, order.as_deref())?;
     let mut doc = IncrementalDocument::create_from(bytes, previous);
-    for (id, rotate) in changes {
-        doc.opt_clone_object_to_new_document(id)
-            .map_err(|e| e.to_string())?;
-        doc.new_document
-            .get_object_mut(id)
-            .and_then(Object::as_dict_mut)
-            .map_err(|e| e.to_string())?
-            .set("Rotate", Object::Integer(rotate));
+    for (id, dict) in changed {
+        doc.new_document.set_object(id, Object::Dictionary(dict));
     }
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| e.to_string())?;
@@ -193,12 +263,13 @@ fn incremental(
 
 /// Write the whole (decrypted) document anew, optionally encrypted.
 fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Vec<u8>, String> {
-    for (id, rotate) in new_rotations(&doc, &edits.rotations)? {
-        doc.get_object_mut(id)
-            .and_then(Object::as_dict_mut)
-            .map_err(|e| e.to_string())?
-            .set("Rotate", Object::Integer(rotate));
-    }
+    // Page indices refer to the document as loaded: resolve them first.
+    let order = edits
+        .order
+        .as_deref()
+        .map(|order| page_ids(&doc, order))
+        .transpose()?;
+    let rotations = rotation_ids(&doc, edits)?;
     if !edits.deleted.is_empty() {
         let n_pages = doc.get_pages().len();
         if let Some(&page) = edits.deleted.iter().find(|&&i| i >= n_pages) {
@@ -209,8 +280,15 @@ fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Ve
         }
         let numbers: Vec<u32> = edits.deleted.iter().map(|&i| i as u32 + 1).collect();
         // Removes the pages and every reference to them (outline entries,
-        // links), then everything only they used: images, fonts, contents.
+        // links).
         doc.delete_pages(&numbers);
+    }
+    for (id, dict) in changed_pages(&doc, &rotations, order.as_deref())? {
+        doc.objects.insert(id, Object::Dictionary(dict));
+    }
+    if !edits.deleted.is_empty() || order.is_some() {
+        // Drop what only deleted pages (or old page tree nodes) used:
+        // images, fonts, contents.
         doc.prune_objects();
     }
     if let Some(password) = encrypt {
@@ -306,15 +384,75 @@ mod tests {
     fn turn(rotations: &[(usize, u16)]) -> Edits {
         Edits {
             rotations: rotations.to_vec(),
-            deleted: Vec::new(),
+            ..Edits::default()
         }
     }
 
     fn delete(deleted: &[usize]) -> Edits {
         Edits {
-            rotations: Vec::new(),
             deleted: deleted.to_vec(),
+            ..Edits::default()
         }
+    }
+
+    /// `qpdf --check`; passes without qpdf.
+    fn qpdf_check(path: &Path) -> bool {
+        match std::process::Command::new("qpdf")
+            .arg("--check")
+            .arg(path)
+            .output()
+        {
+            Ok(out) => out.status.success(),
+            Err(_) => true,
+        }
+    }
+
+    fn reorder(order: &[usize]) -> Edits {
+        Edits {
+            order: Some(order.to_vec()),
+            ..Edits::default()
+        }
+    }
+
+    /// A PDF whose pages inherit everything from a nested page tree: media
+    /// box and rotation from the root, fonts from an intermediate node.
+    fn nested_sample(name: &str) -> PathBuf {
+        use lopdf::{Stream, dictionary};
+        let mut doc = Document::with_version("1.5");
+        let root = doc.new_object_id();
+        let middle = doc.new_object_id();
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let mut kids = Vec::new();
+        for text in ["one", "two", "three"] {
+            let content = format!("BT /F1 24 Tf 40 60 Td ({text}) Tj ET");
+            let content = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            kids.push(Object::Reference(doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => middle, "Contents" => content,
+            })));
+        }
+        doc.objects.insert(
+            middle,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Parent" => root, "Kids" => kids, "Count" => 3,
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            }),
+        );
+        doc.objects.insert(
+            root,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(middle)], "Count" => 3,
+                "MediaBox" => vec![0.into(), 0.into(), 300.into(), 400.into()],
+                "Rotate" => 90,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+        doc.trailer.set("Root", catalog);
+        let path =
+            std::env::temp_dir().join(format!("makula-save-{}-{name}.pdf", std::process::id()));
+        doc.save(&path).unwrap();
+        path
     }
 
     fn texts(path: &Path, password: Option<&str>) -> Vec<String> {
@@ -603,6 +741,56 @@ mod tests {
         assert_eq!(texts(&target, None), ["two"]);
         assert_eq!(texts(&source, None), ["one", "two", "three"]);
         for path in [&source, &target] {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn reorders_pages_in_place() {
+        let path = sample("reorder");
+        let original = fs::read(&path).unwrap();
+        save(&path, &reorder(&[2, 0, 1]), None).unwrap();
+        assert_eq!(texts(&path, None), ["three", "one", "two"]);
+        // An incremental update: the original bytes are untouched.
+        assert!(fs::read(&path).unwrap().starts_with(&original));
+        assert!(qpdf_check(&path));
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn reordered_pages_keep_what_they_inherited() {
+        let path = nested_sample("nested");
+        assert_eq!(texts(&path, None), ["one", "two", "three"]);
+        let mut edits = reorder(&[1, 2, 0]);
+        edits.rotations = vec![(2, 90)];
+        save(&path, &edits, None).unwrap();
+        assert_eq!(texts(&path, None), ["two", "three", "one"]);
+        // Media box and rotation came from the root, fonts from the
+        // intermediate node: all still apply, plus the new rotation.
+        assert_eq!(rotations(&path), vec![90, 180, 90]);
+        // Poppler reports sizes as shown: the 300 × 400 media box, turned.
+        assert_eq!(
+            poppler_sizes(&path),
+            [(400.0, 300.0), (300.0, 400.0), (400.0, 300.0)]
+        );
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn reorders_and_deletes_together() {
+        let path = nested_sample("reorder-delete");
+        let edits = Edits {
+            deleted: vec![1],
+            order: Some(vec![2, 0]),
+            ..Edits::default()
+        };
+        save(&path, &edits, None).unwrap();
+        assert_eq!(texts(&path, None), ["three", "one"]);
+        assert!(qpdf_check(&path));
+        let target = path.with_extension("as.pdf");
+        save_as(&path, None, &reorder(&[1, 0]), &target, Some("pw")).unwrap();
+        assert_eq!(texts(&target, Some("pw")), ["one", "three"]);
+        for path in [&path, &target] {
             fs::remove_file(path).unwrap();
         }
     }

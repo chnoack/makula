@@ -159,7 +159,7 @@ impl Viewer {
                     };
                     // Search positions are pages as shown; the worker
                     // counts the pages of the file.
-                    let page = doc.pages.get(index).copied().unwrap_or(-1);
+                    let page = doc.pages.get(index as i32).unwrap_or(-1);
                     in_flight = Some((index, doc.background.find(page, &search.query)));
                 }
                 let (index, pending) = in_flight.take().expect("set above");

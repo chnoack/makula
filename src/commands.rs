@@ -25,7 +25,7 @@ pub enum Command {
     RotateAllRight,
     RotateAllLeft,
     DeletePage,
-    UndoDelete,
+    Undo,
     Search,
     SearchNext,
     SearchPrev,
@@ -234,10 +234,10 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: None,
     },
     CommandInfo {
-        command: Command::UndoDelete,
-        action: "undo-delete",
+        command: Command::Undo,
+        action: "undo",
         group: Group::Pages,
-        description: "Bring back the last deleted page (until saved)",
+        description: "Undo the last page deletion or move (until saved)",
         keys: &["u", "Ctrl+Z"],
         footer: None,
     },
@@ -375,7 +375,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
             Key::s if shift => Some(SaveAs),
             Key::s => Some(Save),
             Key::q => Some(Quit),
-            Key::z if !shift => Some(UndoDelete),
+            Key::z if !shift => Some(Undo),
             Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
             Key::minus | Key::KP_Subtract => Some(ZoomOut),
             Key::_0 | Key::KP_0 => Some(ZoomFit),
@@ -399,7 +399,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::R => Some(RotateAllRight),
         Key::L => Some(RotateAllLeft),
         Key::Delete | Key::KP_Delete => Some(DeletePage),
-        Key::u => Some(UndoDelete),
+        Key::u => Some(Undo),
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
         Key::_0 | Key::KP_0 => Some(ZoomFit),
@@ -488,8 +488,8 @@ mod tests {
         assert_eq!(for_key(Key::Right, none), Some(Command::ScrollRight));
         assert_eq!(for_key(Key::Delete, none), Some(Command::DeletePage));
         assert_eq!(for_key(Key::KP_Delete, none), Some(Command::DeletePage));
-        assert_eq!(for_key(Key::u, none), Some(Command::UndoDelete));
-        assert_eq!(for_key(Key::z, M::CONTROL_MASK), Some(Command::UndoDelete));
+        assert_eq!(for_key(Key::u, none), Some(Command::Undo));
+        assert_eq!(for_key(Key::z, M::CONTROL_MASK), Some(Command::Undo));
     }
 
     #[test]
@@ -523,7 +523,7 @@ mod tests {
             Command::RotateAllRight,
             Command::RotateAllLeft,
             Command::DeletePage,
-            Command::UndoDelete,
+            Command::Undo,
             Command::Search,
             Command::SearchNext,
             Command::SearchPrev,

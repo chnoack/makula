@@ -24,6 +24,16 @@ const CSS: &str = r#"
 .makula-thumbnails .caption {
     color: alpha(@window_fg_color, 0.7);
 }
+.makula-thumbnails .thumbnail {
+    padding: 6px 0;
+}
+/* Where a dragged thumbnail will go. */
+.makula-thumbnails .thumbnail.drop-above {
+    box-shadow: inset 0 3px @accent_bg_color;
+}
+.makula-thumbnails .thumbnail.drop-below {
+    box-shadow: inset 0 -3px @accent_bg_color;
+}
 
 /* ---- ratatui-style footer ----------------------------------------- */
 .makula-footer {

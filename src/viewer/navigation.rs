@@ -4,6 +4,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use super::Viewer;
+use super::document::OpenDocument;
 use crate::layout::{self, Zoom};
 use crate::selection::Selection;
 
@@ -141,15 +142,16 @@ impl Viewer {
     /// Delete the current page (the one highlighted in the thumbnails).
     /// Like rotations, this is an unsaved change until the document is saved.
     pub(super) fn delete_page(&self) {
-        let position = {
-            let mut state = self.0.state.borrow_mut();
-            let Some(doc) = state.doc.as_mut() else {
-                return;
-            };
+        let position = self.edit_pages(|doc| {
             let index = doc.page.index();
-            let Some(position) = doc.delete_current() else {
-                return;
-            };
+            let position = doc.delete_current()?;
+            Some((position, index))
+        });
+        let Some((position, index)) = position else {
+            return;
+        };
+        {
+            let mut state = self.0.state.borrow_mut();
             let on_page = match state.selection {
                 Selection::Area { page, .. } | Selection::Page(page) => page == index,
                 Selection::None | Selection::Document => false,
@@ -157,41 +159,56 @@ impl Viewer {
             if on_page {
                 state.selection = Selection::None;
             }
-            state.drag = None;
-            state.pan = (0.0, 0.0);
-            position
-        };
-        self.0.sidebar.remove(position as u32);
-        self.restart_search();
+        }
         self.update_view();
 
         let toast = adw::Toast::builder()
             .title(format!("Page {} deleted", position + 1))
             .button_label("_Undo")
-            .action_name("win.undo-delete")
+            .action_name("win.undo")
             .timeout(5)
             .build();
         self.0.toasts.add_toast(toast);
     }
 
-    /// Bring back the most recently deleted page.
-    pub(super) fn undo_delete(&self) {
-        let (position, index) = {
+    /// Move the page at position `from` to `to` (thumbnail drag and drop),
+    /// and show it.
+    pub(super) fn move_page(&self, from: i32, to: i32) {
+        // Not while saving: the saved file replaces the document.
+        if self.0.saving.get() {
+            self.toast("Pages cannot be moved while saving");
+            return;
+        }
+        if self
+            .edit_pages(|doc| doc.move_page(from, to).then_some(()))
+            .is_some()
+        {
+            self.update_view();
+        }
+    }
+
+    /// Undo the last page deletion or move.
+    pub(super) fn undo(&self) {
+        if self.edit_pages(|doc| doc.undo().then_some(())).is_some() {
+            self.update_view();
+        }
+    }
+
+    /// Change which pages are shown, or their order, with `change`; then
+    /// update the thumbnails and the search (it counts pages by position).
+    fn edit_pages<T>(&self, change: impl FnOnce(&mut OpenDocument) -> Option<T>) -> Option<T> {
+        let (result, pages) = {
             let mut state = self.0.state.borrow_mut();
-            let Some(doc) = state.doc.as_mut() else {
-                return;
-            };
-            let Some(position) = doc.undo_delete() else {
-                return;
-            };
-            let index = doc.page.index();
+            let doc = state.doc.as_mut()?;
+            let result = change(doc)?;
+            let pages = doc.pages.as_slice().to_vec();
             state.drag = None;
             state.pan = (0.0, 0.0);
-            (position, index)
+            (result, pages)
         };
-        self.0.sidebar.insert(position as u32, index as u32);
+        self.0.sidebar.set_pages(&pages);
         self.restart_search();
-        self.update_view();
+        Some(result)
     }
 
     pub(super) fn zoom_step(&self, zoom_in: bool, anchor: Option<(f64, f64)>) {

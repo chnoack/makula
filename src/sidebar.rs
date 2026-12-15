@@ -4,6 +4,10 @@
 //! rendered lazily in idle time, only for items that are actually bound
 //! (visible or about to be), and cached until the document or the page's
 //! rotation changes.
+//!
+//! Thumbnails can be dragged to reorder the pages. Each item names its page
+//! in the file, so moving or deleting pages moves items without re-rendering
+//! them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -11,7 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
-use gtk::{cairo, glib};
+use gtk::{cairo, gdk, glib};
 
 use crate::render::device_scale;
 use crate::rotation::Rotation;
@@ -36,6 +40,11 @@ pub fn thumb_size(w: f64, h: f64, rotation: Rotation) -> (i32, i32) {
     )
 }
 
+/// Distance from the top or bottom edge within which dragging scrolls.
+const AUTOSCROLL_EDGE: f64 = 48.0;
+/// Fastest autoscroll, in logical pixels per frame.
+const AUTOSCROLL_SPEED: f64 = 18.0;
+
 /// How long one idle slice may wait for the worker.
 const SLICE: Duration = Duration::from_millis(8);
 
@@ -54,6 +63,8 @@ struct ThumbJob {
     result: Pending<Option<Bitmap>>,
 }
 
+type MoveHandler = Box<dyn Fn(u32, u32)>;
+
 #[derive(Default)]
 struct State {
     document: RefCell<Option<poppler::Document>>,
@@ -67,6 +78,12 @@ struct State {
     idle_scheduled: Cell<bool>,
     /// Set while the selection is changed programmatically.
     syncing: Cell<bool>,
+    /// Position of the thumbnail being dragged, if one is.
+    dragging: Cell<Option<u32>>,
+    /// Pointer height over the list while dragging, for autoscrolling.
+    drag_y: Cell<Option<f64>>,
+    /// Called with `(from, to)` positions when a thumbnail is dropped.
+    on_move: RefCell<Option<MoveHandler>>,
 }
 
 impl State {
@@ -103,7 +120,8 @@ impl Sidebar {
             .build();
 
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
+        let weak = Rc::downgrade(&state);
+        factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
             let area = gtk::DrawingArea::builder()
                 .halign(gtk::Align::Center)
@@ -112,15 +130,14 @@ impl Sidebar {
             let cell = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .spacing(6)
-                .margin_top(6)
-                .margin_bottom(6)
                 .build();
             cell.add_css_class("thumbnail");
             cell.append(&area);
             cell.append(&label);
             item.set_child(Some(&cell));
-            // Deleting or restoring a page moves the ones after it.
+            // Deleting or moving a page moves the ones after it.
             item.connect_position_notify(update_label);
+            setup_drag_and_drop(&weak, item, &cell);
         });
 
         let weak = Rc::downgrade(&state);
@@ -172,6 +189,7 @@ impl Sidebar {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&list)
             .build();
+        setup_autoscroll(&state, &widget);
 
         Self {
             widget,
@@ -248,17 +266,25 @@ impl Sidebar {
         }
     }
 
-    /// Hide the thumbnail at `position` (a deleted page).
-    pub fn remove(&self, position: u32) {
-        self.state.syncing.set(true);
-        self.pages.remove(position);
-        self.state.syncing.set(false);
+    /// Call `f` with `(from, to)` positions when a thumbnail is dragged
+    /// elsewhere: the page at `from` should end up at `to`.
+    pub fn connect_page_moved(&self, f: impl Fn(u32, u32) + 'static) {
+        self.state.on_move.replace(Some(Box::new(f)));
     }
 
-    /// Show page `index` of the document again, at `position`.
-    pub fn insert(&self, position: u32, index: u32) {
+    /// Show `pages` (indices into the document), in this order, after pages
+    /// were deleted or moved. Only the items that changed are replaced.
+    pub fn set_pages(&self, pages: &[i32]) {
+        let old: Vec<u32> = (0..self.pages.n_items())
+            .filter_map(|i| self.pages.string(i)?.parse().ok())
+            .collect();
+        let new: Vec<u32> = pages.iter().map(|&p| p as u32).collect();
+        let (start, old_end, new_end) = changed_range(&old, &new);
+        let labels: Vec<String> = new[start..new_end].iter().map(u32::to_string).collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         self.state.syncing.set(true);
-        self.pages.splice(position, 0, &[&index.to_string()]);
+        self.pages
+            .splice(start as u32, (old_end - start) as u32, &labels);
         self.state.syncing.set(false);
     }
 
@@ -294,6 +320,146 @@ fn item_widgets(item: &gtk::ListItem) -> Option<(gtk::DrawingArea, gtk::Label)> 
     let area = cell.first_child()?.downcast::<gtk::DrawingArea>().ok()?;
     let label = cell.last_child()?.downcast::<gtk::Label>().ok()?;
     Some((area, label))
+}
+
+/// The part of `old` that differs from `new`: `(start, old end, new end)`.
+fn changed_range(old: &[u32], new: &[u32]) -> (usize, usize, usize) {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (start, old.len() - end, new.len() - end)
+}
+
+/// Let the thumbnail `cell` of `item` be dragged onto another one; dropping
+/// it on the upper half of a thumbnail puts it before that one, on the
+/// lower half after it.
+fn setup_drag_and_drop(state: &std::rc::Weak<State>, item: &gtk::ListItem, cell: &gtk::Box) {
+    let drag = gtk::DragSource::builder()
+        .actions(gdk::DragAction::MOVE)
+        .build();
+    let (weak, weak_item) = (state.clone(), item.downgrade());
+    drag.connect_prepare(move |_, _, _| {
+        let (state, item) = (weak.upgrade()?, weak_item.upgrade()?);
+        let position = Some(item.position()).filter(|&p| p != gtk::INVALID_LIST_POSITION)?;
+        state.dragging.set(Some(position));
+        Some(gdk::ContentProvider::for_value(&position.to_value()))
+    });
+    let weak_item = item.downgrade();
+    drag.connect_drag_begin(move |source, _| {
+        if let Some((area, _)) = weak_item.upgrade().as_ref().and_then(item_widgets) {
+            let icon = gtk::WidgetPaintable::new(Some(&area));
+            source.set_icon(Some(&icon), area.width() / 2, area.height() / 2);
+        }
+    });
+    let weak = state.clone();
+    drag.connect_drag_end(move |_, _, _| {
+        if let Some(state) = weak.upgrade() {
+            state.dragging.set(None);
+            state.drag_y.set(None);
+        }
+    });
+    cell.add_controller(drag);
+
+    // Accepts only thumbnails of this window: `dragging` is set just here.
+    let drop = gtk::DropTarget::new(u32::static_type(), gdk::DragAction::MOVE);
+    let weak = state.clone();
+    drop.connect_motion(move |target, _, y| {
+        let Some(cell) = target.widget() else {
+            return gdk::DragAction::empty();
+        };
+        if weak.upgrade().is_none_or(|s| s.dragging.get().is_none()) {
+            return gdk::DragAction::empty();
+        }
+        let below = y > f64::from(cell.height()) / 2.0;
+        cell.set_css_classes(if below {
+            &["thumbnail", "drop-below"]
+        } else {
+            &["thumbnail", "drop-above"]
+        });
+        gdk::DragAction::MOVE
+    });
+    drop.connect_leave(|target| {
+        if let Some(cell) = target.widget() {
+            cell.set_css_classes(&["thumbnail"]);
+        }
+    });
+    let (weak, weak_item) = (state.clone(), item.downgrade());
+    drop.connect_drop(move |target, _, _, y| {
+        let Some(cell) = target.widget() else {
+            return false;
+        };
+        cell.set_css_classes(&["thumbnail"]);
+        let (Some(state), Some(item)) = (weak.upgrade(), weak_item.upgrade()) else {
+            return false;
+        };
+        let (Some(from), onto) = (state.dragging.take(), item.position()) else {
+            return false;
+        };
+        if onto == gtk::INVALID_LIST_POSITION {
+            return false;
+        }
+        let below = y > f64::from(cell.height()) / 2.0;
+        let to = drop_position(from, onto, below);
+        if to != from
+            && let Some(on_move) = state.on_move.borrow().as_ref()
+        {
+            on_move(from, to);
+        }
+        true
+    });
+    cell.add_controller(drop);
+}
+
+/// Where the page at `from` ends up when dropped above or `below` the one at
+/// `onto`, counted after it was taken out of the list.
+fn drop_position(from: u32, onto: u32, below: bool) -> u32 {
+    let to = onto + u32::from(below);
+    if from < to { to - 1 } else { to }
+}
+
+/// Scroll the list while a thumbnail is dragged near its top or bottom edge,
+/// faster the closer it gets.
+fn setup_autoscroll(state: &Rc<State>, widget: &gtk::ScrolledWindow) {
+    let motion = gtk::DropControllerMotion::new();
+    let weak = Rc::downgrade(state);
+    let scroller = widget.downgrade();
+    motion.connect_motion(move |_, _, y| {
+        let Some(state) = weak.upgrade() else { return };
+        if state.dragging.get().is_none() || state.drag_y.replace(Some(y)).is_some() {
+            return; // not ours, or the ticker runs already
+        }
+        let (weak, scroller) = (Rc::downgrade(&state), scroller.clone());
+        glib::timeout_add_local(Duration::from_millis(16), move || {
+            let (Some(state), Some(scroller)) = (weak.upgrade(), scroller.upgrade()) else {
+                return glib::ControlFlow::Break;
+            };
+            let Some(y) = state.drag_y.get() else {
+                return glib::ControlFlow::Break;
+            };
+            let height = f64::from(scroller.height());
+            let speed = if y < AUTOSCROLL_EDGE {
+                -(AUTOSCROLL_EDGE - y) / AUTOSCROLL_EDGE
+            } else if y > height - AUTOSCROLL_EDGE {
+                (y - (height - AUTOSCROLL_EDGE)) / AUTOSCROLL_EDGE
+            } else {
+                0.0
+            };
+            let adjustment = scroller.vadjustment();
+            adjustment.set_value(adjustment.value() + speed.clamp(-1.0, 1.0) * AUTOSCROLL_SPEED);
+            glib::ControlFlow::Continue
+        });
+    });
+    let weak = Rc::downgrade(state);
+    motion.connect_leave(move |_| {
+        if let Some(state) = weak.upgrade() {
+            state.drag_y.set(None);
+        }
+    });
+    widget.add_controller(motion);
 }
 
 fn draw_thumb(
@@ -482,6 +648,32 @@ mod tests {
         let upright = thumb_size(612.0, 792.0, Rotation::default());
         let turned = thumb_size(612.0, 792.0, Rotation::default().turned(true));
         assert!(turned.0 > turned.1 && upright.0 < upright.1);
+    }
+
+    #[test]
+    fn drop_positions() {
+        // Dropped below the page after it: one step down.
+        assert_eq!(drop_position(0, 1, true), 1);
+        // Dropped above the page after it: no move.
+        assert_eq!(drop_position(0, 1, false), 0);
+        // Upwards: before the target, or after it.
+        assert_eq!(drop_position(4, 1, false), 1);
+        assert_eq!(drop_position(4, 1, true), 2);
+        // To the very end and the very start.
+        assert_eq!(drop_position(0, 4, true), 4);
+        assert_eq!(drop_position(4, 0, false), 0);
+    }
+
+    #[test]
+    fn only_the_changed_items_are_replaced() {
+        // Deleted: nothing comes in, one goes.
+        assert_eq!(changed_range(&[0, 1, 2, 3], &[0, 2, 3]), (1, 2, 1));
+        // Moved from 0 to 2.
+        assert_eq!(changed_range(&[0, 1, 2, 3], &[1, 2, 0, 3]), (0, 3, 3));
+        // Unchanged.
+        assert_eq!(changed_range(&[0, 1], &[0, 1]), (2, 2, 2));
+        // Brought back at the end.
+        assert_eq!(changed_range(&[0, 1], &[0, 1, 2]), (2, 2, 3));
     }
 
     #[test]

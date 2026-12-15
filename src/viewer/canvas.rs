@@ -168,7 +168,7 @@ impl Viewer {
     fn selected_text(&self) -> Option<String> {
         let state = self.0.state.borrow();
         let doc = state.doc.as_ref()?;
-        state.selection.text(&doc.document, &doc.pages)
+        state.selection.text(&doc.document, doc.pages.as_slice())
     }
 
     pub(super) fn copy(&self) {

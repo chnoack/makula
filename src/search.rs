@@ -346,7 +346,7 @@ mod pdf_tests {
         let path = sample_pdf("rotated");
         let edits = crate::save::Edits {
             rotations: vec![(0, 90)],
-            deleted: Vec::new(),
+            ..Default::default()
         };
         crate::save::save(&path, &edits, None).unwrap();
         let page = open(&path).page(0).unwrap();
