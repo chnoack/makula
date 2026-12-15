@@ -48,6 +48,7 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>) {
         ("Clear the selection", &["Click"]),
         ("Turn pages (pan when zoomed in)", &["Scroll", "‹ ›"]),
         ("Zoom", &["Ctrl+Scroll", "Pinch"]),
+        ("Rotate the page", &["↺ ↻"]),
         ("Open a document", &["Drop file"]),
         ("Copy or select all", &["Right-click"]),
     ] {

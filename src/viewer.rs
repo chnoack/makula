@@ -11,6 +11,7 @@ use crate::commands::{self, COMMANDS, Command};
 use crate::dialogs;
 use crate::footer::Footer;
 use crate::layout::{self, PageLayout, Zoom};
+use crate::rotation::Rotation;
 use crate::selection::{Granularity, Selection};
 
 /// Delay before re-rendering a page at full quality after a resize.
@@ -30,12 +31,36 @@ struct OpenDocument {
     n_pages: i32,
     /// The page on screen. Kept alive so poppler can cache its text layout.
     page: poppler::Page,
+    /// Extra rotation per page, set with r / l / R / L.
+    rotations: Vec<Rotation>,
+}
+
+impl OpenDocument {
+    fn rotation(&self) -> Rotation {
+        self.rotations
+            .get(self.page.index() as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Size of the current page on screen (rotated), in PDF points.
+    fn display_size(&self) -> (f64, f64) {
+        let (w, h) = self.page.size();
+        self.rotation().size(w, h)
+    }
+
+    /// Rotated (on-screen) point → unrotated page point.
+    fn to_page(&self, (rx, ry): (f64, f64)) -> (f64, f64) {
+        let (w, h) = self.page.size();
+        self.rotation().to_page(rx, ry, w, h)
+    }
 }
 
 /// A rendered part of a page. Only the visible area (plus some slack for
 /// panning) is rendered, so deep zoom levels stay cheap.
 struct Rendered {
     index: i32,
+    rotation: Rotation,
     /// Device pixels per PDF point.
     scale: f64,
     /// The rendered area in device pixels, relative to the page origin.
@@ -47,9 +72,16 @@ struct Rendered {
 }
 
 impl Rendered {
-    fn covers(&self, index: i32, scale: f64, area: (i32, i32, i32, i32)) -> bool {
+    fn covers(
+        &self,
+        index: i32,
+        rotation: Rotation,
+        scale: f64,
+        area: (i32, i32, i32, i32),
+    ) -> bool {
         let (x0, y0, x1, y1) = area;
         self.index == index
+            && self.rotation == rotation
             && (self.scale - scale).abs() < 1e-9
             && self.x <= x0
             && self.y <= y0
@@ -172,6 +204,22 @@ impl Viewer {
         zoom.append(&zoom_in);
         header.pack_end(&zoom);
 
+        let rotate_left = gtk::Button::builder()
+            .icon_name("object-rotate-left-symbolic")
+            .action_name("win.rotate-page-left")
+            .tooltip_text("Rotate Page Left (l)")
+            .build();
+        let rotate_right = gtk::Button::builder()
+            .icon_name("object-rotate-right-symbolic")
+            .action_name("win.rotate-page-right")
+            .tooltip_text("Rotate Page Right (r)")
+            .build();
+        let rotate = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        rotate.add_css_class("linked");
+        rotate.append(&rotate_left);
+        rotate.append(&rotate_right);
+        header.pack_end(&rotate);
+
         // ---- content -----------------------------------------------------
         let canvas = gtk::DrawingArea::builder()
             .hexpand(true)
@@ -231,6 +279,12 @@ impl Viewer {
         zoom_menu.append(Some("Zoom Out"), Some("win.zoom-out"));
         zoom_menu.append(Some("Zoom to Fit"), Some("win.zoom-fit"));
         menu.append_section(None, &zoom_menu);
+        let rotate_menu = gio::Menu::new();
+        rotate_menu.append(Some("Rotate Page Left"), Some("win.rotate-page-left"));
+        rotate_menu.append(Some("Rotate Page Right"), Some("win.rotate-page-right"));
+        rotate_menu.append(Some("Rotate All Pages Left"), Some("win.rotate-all-left"));
+        rotate_menu.append(Some("Rotate All Pages Right"), Some("win.rotate-all-right"));
+        menu.append_section(None, &rotate_menu);
         let context_menu = gtk::PopoverMenu::from_model(Some(&menu));
         context_menu.set_parent(&canvas);
         context_menu.set_has_arrow(false);
@@ -482,6 +536,7 @@ impl Viewer {
                     name: display_name.clone(),
                     n_pages,
                     page,
+                    rotations: vec![Rotation::default(); n_pages.max(0) as usize],
                 })
             });
 
@@ -549,6 +604,10 @@ impl Viewer {
             Command::ZoomIn => self.zoom_step(true, None),
             Command::ZoomOut => self.zoom_step(false, None),
             Command::ZoomFit => self.zoom_to(Zoom::Fit, None, true),
+            Command::RotatePageRight => self.rotate(false, true),
+            Command::RotatePageLeft => self.rotate(false, false),
+            Command::RotateAllRight => self.rotate(true, true),
+            Command::RotateAllLeft => self.rotate(true, false),
             Command::SelectPage => {
                 let page = self.current_page();
                 if let Some(page) = page {
@@ -669,6 +728,26 @@ impl Viewer {
             state.zoom = zoom;
         }
         self.0.force_render.set(crisp);
+        self.refresh();
+        self.0.canvas.queue_draw();
+    }
+
+    /// Rotate the current page (or every page) by 90°.
+    fn rotate(&self, all_pages: bool, clockwise: bool) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            let Some(doc) = state.doc.as_mut() else {
+                return;
+            };
+            let current = doc.page.index() as usize;
+            for (index, rotation) in doc.rotations.iter_mut().enumerate() {
+                if all_pages || index == current {
+                    *rotation = rotation.turned(clockwise);
+                }
+            }
+            state.pan = (0.0, 0.0);
+        }
+        self.0.force_render.set(true);
         self.refresh();
         self.0.canvas.queue_draw();
     }
@@ -808,8 +887,14 @@ impl Viewer {
                 let has_selection = !state.selection.is_none();
                 let scale = self.layout().map_or(1.0, |l| l.scale);
                 self.0.title.set_title(&doc.name);
+                let degrees = doc.rotation().degrees();
+                let rotated = if degrees == 0 {
+                    String::new()
+                } else {
+                    format!(" · {degrees}°")
+                };
                 self.0.title.set_subtitle(&format!(
-                    "Page {} of {} · {}%",
+                    "Page {} of {} · {}%{rotated}",
                     index + 1,
                     doc.n_pages,
                     (scale * 100.0).round()
@@ -817,7 +902,16 @@ impl Viewer {
                 enable("zoom-in", scale < layout::MAX_SCALE);
                 enable("zoom-out", scale > layout::MIN_SCALE);
                 enable("zoom-fit", state.zoom != Zoom::Fit);
-                for name in ["scroll-up", "scroll-down", "scroll-left", "scroll-right"] {
+                for name in [
+                    "scroll-up",
+                    "scroll-down",
+                    "scroll-left",
+                    "scroll-right",
+                    "rotate-page-right",
+                    "rotate-page-left",
+                    "rotate-all-right",
+                    "rotate-all-left",
+                ] {
                     enable(name, true);
                 }
                 window.set_title(Some(&format!("{} — {}", doc.name, crate::APP_NAME)));
@@ -852,6 +946,10 @@ impl Viewer {
                     "scroll-down",
                     "scroll-left",
                     "scroll-right",
+                    "rotate-page-right",
+                    "rotate-page-left",
+                    "rotate-all-right",
+                    "rotate-all-left",
                 ] {
                     enable(name, false);
                 }
@@ -864,7 +962,7 @@ impl Viewer {
 
     fn layout(&self) -> Option<PageLayout> {
         let state = self.0.state.borrow();
-        let (w, h) = state.doc.as_ref()?.page.size();
+        let (w, h) = state.doc.as_ref()?.display_size();
         Some(PageLayout::place(
             self.0.canvas.width() as f64,
             self.0.canvas.height() as f64,
@@ -875,9 +973,17 @@ impl Viewer {
         ))
     }
 
+    /// Widget position → unrotated page point.
+    fn page_point(&self, layout: PageLayout, x: f64, y: f64) -> Option<(f64, f64)> {
+        let state = self.0.state.borrow();
+        Some(state.doc.as_ref()?.to_page(layout.to_page(x, y)))
+    }
+
     fn begin_selection(&self, x: f64, y: f64) {
         let Some(layout) = self.layout() else { return };
-        let anchor = layout.to_page(x, y);
+        let Some(anchor) = self.page_point(layout, x, y) else {
+            return;
+        };
         let selection = {
             let mut state = self.0.state.borrow_mut();
             let Some(page) = state.doc.as_ref().map(|d| d.page.index()) else {
@@ -907,7 +1013,9 @@ impl Viewer {
 
     fn update_selection(&self, x: f64, y: f64) {
         let Some(layout) = self.layout() else { return };
-        let (x2, y2) = layout.to_page(x, y);
+        let Some((x2, y2)) = self.page_point(layout, x, y) else {
+            return;
+        };
         let selection = {
             let state = self.0.state.borrow();
             let (Some(doc), Some(drag)) = (state.doc.as_ref(), state.drag.as_ref()) else {
@@ -950,8 +1058,9 @@ impl Viewer {
         let Some(doc) = state.doc.as_ref() else {
             return;
         };
-        let (page_w, page_h) = doc.page.size();
+        let (page_w, page_h) = doc.display_size();
         let layout = PageLayout::place(width, height, page_w, page_h, state.zoom, state.pan);
+        let rotation = doc.rotation();
 
         // ---- page bitmap: render the visible area at device resolution ----
         let ds = self.device_scale();
@@ -968,10 +1077,10 @@ impl Viewer {
         let mut rendered = self.0.rendered.borrow_mut();
         let covered = rendered
             .as_ref()
-            .is_some_and(|r| r.covers(index, scale, needed));
-        let rescaling = rendered
-            .as_ref()
-            .is_some_and(|r| r.index == index && (r.scale - scale).abs() >= 1e-9);
+            .is_some_and(|r| r.covers(index, rotation, scale, needed));
+        let rescaling = rendered.as_ref().is_some_and(|r| {
+            r.index == index && r.rotation == rotation && (r.scale - scale).abs() >= 1e-9
+        });
 
         if !covered && needed.2 > needed.0 && needed.3 > needed.1 {
             if rescaling && !self.0.force_render.get() {
@@ -988,10 +1097,11 @@ impl Viewer {
                 let y = (needed.1 - slack_y).max(0);
                 let w = (needed.2 + slack_x).min(page_px_w) - x;
                 let h = (needed.3 + slack_y).min(page_px_h) - y;
-                match render_area(&doc.page, scale, x, y, w.max(1), h.max(1)) {
+                match render_area(&doc.page, rotation, scale, x, y, w.max(1), h.max(1)) {
                     Ok(surface) => {
                         *rendered = Some(Rendered {
                             index,
+                            rotation,
                             scale,
                             x,
                             y,
@@ -1010,7 +1120,10 @@ impl Viewer {
         cr.rectangle(layout.x, layout.y, layout.width(), layout.height());
         cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.fill_preserve().ok();
-        if let Some(r) = rendered.as_ref().filter(|r| r.index == index) {
+        if let Some(r) = rendered
+            .as_ref()
+            .filter(|r| r.index == index && r.rotation == rotation)
+        {
             cr.clip();
             // Logical pixels per rendered device pixel.
             let f = layout.scale / r.scale;
@@ -1026,11 +1139,16 @@ impl Viewer {
         // ---- selection highlight (multiplied, so text stays crisp) ----
         let rects = state.selection.highlight_rects(&doc.page, layout.scale);
         if !rects.is_empty() {
+            // The rectangles are in unrotated page space at `layout.scale`.
+            let (w, h) = doc.page.size();
+            let (xx, yx, xy, yy, x0, y0) = rotation.matrix(w * layout.scale, h * layout.scale);
             cr.save().ok();
+            cr.translate(layout.x, layout.y);
+            cr.transform(cairo::Matrix::new(xx, yx, xy, yy, x0, y0));
             cr.set_operator(cairo::Operator::Multiply);
             cr.set_source_rgb(0.68, 0.82, 1.0);
             for (x, y, w, h) in rects {
-                cr.rectangle(layout.x + x, layout.y + y, w, h);
+                cr.rectangle(x, y, w, h);
             }
             cr.fill().ok();
             cr.restore().ok();
@@ -1053,9 +1171,10 @@ impl Viewer {
 }
 
 /// Render the part `(x, y, width, height)` (device pixels, relative to the
-/// page origin) of a page at `scale` device pixels per point.
+/// rotated page's origin) of a page at `scale` device pixels per point.
 fn render_area(
     page: &poppler::Page,
+    rotation: Rotation,
     scale: f64,
     x: i32,
     y: i32,
@@ -1069,6 +1188,9 @@ fn render_area(
         cr.paint()?;
         cr.translate(-x as f64, -y as f64);
         cr.scale(scale, scale);
+        let (w, h) = page.size();
+        let (xx, yx, xy, yy, x0, y0) = rotation.matrix(w, h);
+        cr.transform(cairo::Matrix::new(xx, yx, xy, yy, x0, y0));
         page.render(&cr);
     }
     surface.flush();

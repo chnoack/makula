@@ -18,6 +18,10 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ZoomFit,
+    RotatePageRight,
+    RotatePageLeft,
+    RotateAllRight,
+    RotateAllLeft,
     SelectPage,
     SelectDocument,
     Copy,
@@ -32,14 +36,16 @@ pub enum Command {
 pub enum Group {
     Navigation,
     Zoom,
+    Rotation,
     Selection,
     Application,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [
+    pub const ALL: [Group; 5] = [
         Group::Navigation,
         Group::Zoom,
+        Group::Rotation,
         Group::Selection,
         Group::Application,
     ];
@@ -50,6 +56,7 @@ impl Group {
         match self {
             Group::Navigation => "Navigation",
             Group::Zoom => "Zoom",
+            Group::Rotation => "Rotation",
             Group::Selection => "Selection",
             Group::Application => "Application",
         }
@@ -123,7 +130,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: "scroll-left",
         group: Group::Navigation,
         description: "Scroll left (previous page when the page fits)",
-        keys: &["←", "h"],
+        keys: &["←"],
         footer: None,
     },
     CommandInfo {
@@ -131,7 +138,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: "scroll-right",
         group: Group::Navigation,
         description: "Scroll right (next page when the page fits)",
-        keys: &["→", "l"],
+        keys: &["→"],
         footer: None,
     },
     CommandInfo {
@@ -156,6 +163,38 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Zoom,
         description: "Fit the page to the window",
         keys: &["0", "Ctrl+0"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::RotatePageRight,
+        action: "rotate-page-right",
+        group: Group::Rotation,
+        description: "Rotate the current page 90° clockwise",
+        keys: &["r"],
+        footer: Some(("r", "Rotate")),
+    },
+    CommandInfo {
+        command: Command::RotatePageLeft,
+        action: "rotate-page-left",
+        group: Group::Rotation,
+        description: "Rotate the current page 90° counter-clockwise",
+        keys: &["l"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::RotateAllRight,
+        action: "rotate-all-right",
+        group: Group::Rotation,
+        description: "Rotate all pages 90° clockwise",
+        keys: &["R"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::RotateAllLeft,
+        action: "rotate-all-left",
+        group: Group::Rotation,
+        description: "Rotate all pages 90° counter-clockwise",
+        keys: &["L"],
         footer: None,
     },
     CommandInfo {
@@ -262,8 +301,12 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Page_Up | Key::KP_Page_Up => Some(PrevPage),
         Key::Down | Key::KP_Down | Key::j => Some(ScrollDown),
         Key::Up | Key::KP_Up | Key::k => Some(ScrollUp),
-        Key::Left | Key::KP_Left | Key::h => Some(ScrollLeft),
-        Key::Right | Key::KP_Right | Key::l => Some(ScrollRight),
+        Key::Left | Key::KP_Left => Some(ScrollLeft),
+        Key::Right | Key::KP_Right => Some(ScrollRight),
+        Key::r => Some(RotatePageRight),
+        Key::l => Some(RotatePageLeft),
+        Key::R => Some(RotateAllRight),
+        Key::L => Some(RotateAllLeft),
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
         Key::_0 | Key::KP_0 => Some(ZoomFit),
@@ -321,6 +364,19 @@ mod tests {
     }
 
     #[test]
+    fn rotation_bindings() {
+        let none = M::empty();
+        assert_eq!(for_key(Key::r, none), Some(Command::RotatePageRight));
+        assert_eq!(for_key(Key::l, none), Some(Command::RotatePageLeft));
+        assert_eq!(
+            for_key(Key::R, M::SHIFT_MASK),
+            Some(Command::RotateAllRight)
+        );
+        assert_eq!(for_key(Key::L, M::SHIFT_MASK), Some(Command::RotateAllLeft));
+        assert_eq!(for_key(Key::Right, none), Some(Command::ScrollRight));
+    }
+
+    #[test]
     fn modifiers_do_not_leak() {
         assert_eq!(for_key(Key::v, M::ALT_MASK), None);
         assert_eq!(for_key(Key::v, M::CONTROL_MASK), None);
@@ -344,6 +400,10 @@ mod tests {
             Command::ZoomIn,
             Command::ZoomOut,
             Command::ZoomFit,
+            Command::RotatePageRight,
+            Command::RotatePageLeft,
+            Command::RotateAllRight,
+            Command::RotateAllLeft,
             Command::SelectPage,
             Command::SelectDocument,
             Command::Copy,

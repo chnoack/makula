@@ -12,6 +12,7 @@ Built with GTK 4, libadwaita and Poppler.
 - One preview view showing one page of a multi-page PDF, fit to the window
 - Page turns forwards and backwards (keyboard, scroll wheel, header buttons)
 - Zoom with `+` / `-` (header buttons, Ctrl+scroll and pinch work too), with panning when zoomed in
+- Rotation in 90° steps with `r` / `l` (current page) and `R` / `L` (all pages)
 - Text selection with the mouse (drag; double-click for a word, triple-click for a line)
 - Copy to the system clipboard (mouse selections also go to the primary selection for middle-click paste)
 - A ratatui-style footer listing the shortcuts. Every entry is clickable, so each keyboard command also works with the mouse
@@ -24,10 +25,12 @@ Built with GTK 4, libadwaita and Poppler.
 |--------------------------|------------------------------------------|
 | `Page Down`, `Ctrl+F`    | Next page (also `Space`)                 |
 | `Page Up`, `Ctrl+B`      | Previous page (also `Shift+Space`)       |
-| `↑ ↓ ← →`, `h j k l`     | Scroll a zoomed page; turn pages when it fits |
+| `↑ ↓ ← →`, `j` `k`       | Scroll a zoomed page; turn pages when it fits |
 | `Home` / `End`, `g` / `G`| First / last page                        |
 | `+` / `-`                | Zoom in / out (10 %–800 %; also `=`, `Ctrl++`, `Ctrl+-`) |
 | `0`                      | Fit the page to the window               |
+| `r` / `l`                | Rotate the current page 90° right / left |
+| `R` / `L`                | Rotate all pages 90° right / left        |
 | `v`                      | Select the text layer of the current page|
 | `V`                      | Select the text layer of the whole document |
 | `y`                      | Copy the selection (also `Ctrl+C`)       |
@@ -46,7 +49,8 @@ Built with GTK 4, libadwaita and Poppler.
 | Click               | Clear the selection            |
 | Scroll wheel        | Turn pages, or pan when zoomed in |
 | Ctrl+scroll, pinch  | Zoom around the pointer        |
-| Header buttons      | Zoom out/in, previous/next page |
+| Header buttons      | Rotate page left/right, zoom out/in, previous/next page |
+| Right-click         | Also: zoom and rotate the page or all pages |
 | Right-click         | Copy / Select Page / Select All|
 | Footer entries      | Run the listed command         |
 | Drop a file         | Open it                        |
@@ -82,7 +86,8 @@ src/
 ├── viewer.rs     window, page canvas, rendering, mouse handling
 ├── commands.rs   the one table of commands, key bindings and help texts
 ├── selection.rs  selection model and text extraction (Poppler)
-├── layout.rs     page fitting and coordinate conversion
+├── layout.rs     zoom, page fitting and coordinate conversion
+├── rotation.rs   90° page rotation maths
 ├── footer.rs     ratatui-style shortcut footer
 ├── dialogs.rs    help and about modals
 └── style.rs      stylesheet
