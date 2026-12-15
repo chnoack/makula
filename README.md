@@ -13,7 +13,7 @@ Built with GTK 4, libadwaita and Poppler.
 - Page turns forwards and backwards (keyboard, scroll wheel, header buttons)
 - Zoom with `+` / `-` (header buttons, Ctrl+scroll and pinch work too), with panning when zoomed in
 - Rotation in 90° steps with `r` / `l` (current page) and `R` / `L` (all pages)
-- `s` saves changes back into the PDF. The file is only written if something changed; the title shows “Edited” until then. Changes are appended as an incremental update (the original bytes stay untouched) via a temporary file that atomically replaces the original
+- `s` saves changes back into the PDF. The file is only written if something changed; the title shows “Edited” until then, and quitting or closing the window asks whether to save. Changes are appended as an incremental update (the original bytes stay untouched) via a temporary file that atomically replaces the original
 - Text selection with the mouse (drag; double-click for a word, triple-click for a line)
 - Copy to the system clipboard (mouse selections also go to the primary selection for middle-click paste)
 - A ratatui-style footer listing the shortcuts. Every entry is clickable, so each keyboard command also works with the mouse
@@ -40,7 +40,7 @@ Built with GTK 4, libadwaita and Poppler.
 | `s`                      | Save changes (rotation) into the PDF — only if there are any |
 | `?`                      | Navigation and shortcut help             |
 | `i`                      | Application information                  |
-| `q`                      | Quit                                     |
+| `q`                      | Quit (asks to save unsaved changes)      |
 
 ## Mouse
 

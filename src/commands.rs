@@ -266,7 +266,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::Quit,
         action: "quit",
         group: Group::Application,
-        description: "Quit Makula",
+        description: "Quit Makula (asks to save unsaved changes)",
         keys: &["q", "Ctrl+Q"],
         footer: Some(("q", "Quit")),
     },

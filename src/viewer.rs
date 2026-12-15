@@ -189,6 +189,10 @@ struct Inner {
     state: RefCell<State>,
     rendered: RefCell<Option<Rendered>>,
     rerender_scheduled: Cell<bool>,
+    /// Set once the user chose to close despite unsaved changes.
+    force_close: Cell<bool>,
+    /// A "save changes?" prompt is open.
+    prompting: Cell<bool>,
     force_render: Cell<bool>,
 }
 
@@ -349,6 +353,8 @@ impl Viewer {
             rendered: RefCell::default(),
             rerender_scheduled: Cell::new(false),
             force_render: Cell::new(false),
+            force_close: Cell::new(false),
+            prompting: Cell::new(false),
         }));
 
         viewer.setup_actions();
@@ -357,6 +363,15 @@ impl Viewer {
         viewer.setup_drop();
         viewer.setup_theme();
         viewer.refresh();
+
+        let weak = viewer.weak();
+        viewer
+            .0
+            .window
+            .connect_close_request(move |_| match Self::upgrade(&weak) {
+                Some(viewer) => viewer.confirm_close(),
+                None => glib::Propagation::Proceed,
+            });
 
         // Widgets only hold weak references to the viewer; this handler owns
         // the strong one, so the state lives exactly as long as the window.
@@ -589,11 +604,12 @@ impl Viewer {
     }
 
     /// Write unsaved changes into the PDF. Does nothing if there are none.
-    fn save(&self) {
+    /// Returns `false` if the changes could not be written.
+    fn save(&self) -> bool {
         let (file, name, changes, index) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
-                return;
+                return true;
             };
             (
                 doc.file.clone(),
@@ -604,15 +620,15 @@ impl Viewer {
         };
         if changes.is_empty() {
             self.toast("No changes to save");
-            return;
+            return true;
         }
         let Some(path) = file.path() else {
             self.toast("Only local files can be saved");
-            return;
+            return false;
         };
         if let Err(message) = save::save_rotations(&path, &changes) {
             self.toast(&format!("Could not save “{name}”: {message}"));
-            return;
+            return false;
         }
 
         // Reload: the rotation now lives in the file itself.
@@ -628,14 +644,80 @@ impl Viewer {
                 state.drag = None;
             }
             Err(message) => {
+                // The changes are on disk; the window is just out of date.
                 self.toast(&format!("Saved, but reloading failed: {message}"));
-                return;
+                return true;
             }
         }
         self.0.rendered.replace(None);
         self.refresh();
         self.0.canvas.queue_draw();
         self.toast(&format!("Saved “{name}”"));
+        true
+    }
+
+    fn is_edited(&self) -> bool {
+        self.0
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .is_some_and(OpenDocument::is_edited)
+    }
+
+    /// Close-request handler: ask before discarding unsaved changes.
+    fn confirm_close(&self) -> glib::Propagation {
+        if self.0.force_close.get() || !self.is_edited() {
+            return glib::Propagation::Proceed;
+        }
+        if self.0.prompting.replace(true) {
+            // A prompt is already open; keep the window.
+            return glib::Propagation::Stop;
+        }
+
+        let name = self
+            .0
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Save changes to “{name}”?"))
+            .body("Your page rotations will be lost if you don’t save them.")
+            .close_response("cancel")
+            .default_response("save")
+            .build();
+        dialog.add_responses(&[
+            ("cancel", "_Cancel"),
+            ("discard", "_Don’t Save"),
+            ("save", "_Save"),
+        ]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+
+        let weak = self.weak();
+        dialog.choose(
+            Some(&self.0.window),
+            gio::Cancellable::NONE,
+            move |response| {
+                let Some(viewer) = Self::upgrade(&weak) else {
+                    return;
+                };
+                viewer.0.prompting.set(false);
+                let close = match response.as_str() {
+                    "save" => viewer.save(),
+                    "discard" => true,
+                    _ => false,
+                };
+                if close {
+                    viewer.0.force_close.set(true);
+                    viewer.0.window.close();
+                }
+            },
+        );
+        glib::Propagation::Stop
     }
 
     fn choose_file(&self) {
@@ -694,14 +776,17 @@ impl Viewer {
             Command::ClearSelection => self.set_selection(Selection::None),
             Command::Copy => self.copy(),
             Command::Open => self.choose_file(),
-            Command::Save => self.save(),
+            Command::Save => {
+                self.save();
+            }
             Command::Help => dialogs::show_help(&self.0.window),
             Command::About => dialogs::show_about(&self.0.window),
             Command::Quit => {
-                if let Some(app) = self.0.window.application() {
-                    app.quit();
-                } else {
-                    self.0.window.close();
+                // Close every window; each one asks about unsaved changes
+                // and the application exits when the last one is gone.
+                match self.0.window.application() {
+                    Some(app) => app.windows().iter().for_each(|w| w.close()),
+                    None => self.0.window.close(),
                 }
             }
         }
