@@ -12,6 +12,9 @@ Built with GTK 4, libadwaita and Poppler.
 
 - **Single-page view**: the page fills the window from edge to edge
   (top to bottom for portrait pages), centred on a grey canvas
+- **Encrypted PDFs**: a password prompt appears for protected files (it
+  asks again if the password is wrong); files with only an owner password
+  open directly
 - **Page turning**: keyboard, scroll wheel or touchpad, header buttons
 - **Thumbnail sidebar** like Preview's (`m`): click a thumbnail to go to
   that page; while it is open, `↑` / `↓` move page by page. Thumbnails are
@@ -106,9 +109,12 @@ added. The new file is first written next to the original and then atomically
 replaces it, keeping its permissions and following symlinks. Read-only files
 are refused. After saving, the document is reloaded at the same page.
 
+Encrypted PDFs stay encrypted: the appended update is encrypted with the
+file's existing key, so the password needed to open it does not change. The
+password is kept in memory only while the document is open.
+
 ## Limitations
 
-- Password-protected PDFs cannot be opened.
 - Search does not find phrases that are split across a line break.
 - Only local files can be saved.
 - On Wayland, copied text is owned by Makula: without a clipboard manager it

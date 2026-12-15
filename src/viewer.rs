@@ -38,20 +38,36 @@ struct OpenDocument {
     page: poppler::Page,
     /// Extra rotation per page, set with r / l / R / L.
     rotations: Vec<Rotation>,
+    /// The password the document was opened with (encrypted PDFs only),
+    /// kept in memory for saving and reloading.
+    password: Option<String>,
+}
+
+enum LoadError {
+    /// The PDF needs a password, or the one given was wrong.
+    Encrypted { name: String },
+    /// Any other problem, as a message for the user.
+    Failed(String),
 }
 
 impl OpenDocument {
-    fn load(file: &gio::File) -> Result<Self, String> {
+    fn load(file: &gio::File, password: Option<&str>) -> Result<Self, LoadError> {
         let name = file
             .path()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| file.uri().to_string());
-        let document = poppler::Document::from_gfile(file, None, gio::Cancellable::NONE)
-            .map_err(|e| format!("Could not open “{name}”: {}", e.message()))?;
+        let document = poppler::Document::from_gfile(file, password, gio::Cancellable::NONE)
+            .map_err(|e| {
+                if e.matches(poppler::Error::Encrypted) {
+                    LoadError::Encrypted { name: name.clone() }
+                } else {
+                    LoadError::Failed(format!("Could not open “{name}”: {}", e.message()))
+                }
+            })?;
         let n_pages = document.n_pages();
         let page = document
             .page(0)
-            .ok_or_else(|| format!("“{name}” has no pages"))?;
+            .ok_or_else(|| LoadError::Failed(format!("“{name}” has no pages")))?;
         Ok(OpenDocument {
             file: file.clone(),
             document,
@@ -59,6 +75,7 @@ impl OpenDocument {
             n_pages,
             page,
             rotations: vec![Rotation::default(); n_pages.max(0) as usize],
+            password: password.map(str::to_owned),
         })
     }
 
@@ -897,7 +914,11 @@ impl Viewer {
     // ---- documents -----------------------------------------------------------
 
     pub fn open(&self, file: &gio::File) {
-        match OpenDocument::load(file) {
+        self.open_with_password(file, None);
+    }
+
+    fn open_with_password(&self, file: &gio::File, password: Option<&str>) {
+        match OpenDocument::load(file, password) {
             Ok(doc) => {
                 {
                     let mut state = self.0.state.borrow_mut();
@@ -916,14 +937,55 @@ impl Viewer {
                 self.refresh();
                 self.0.canvas.queue_draw();
             }
-            Err(message) => self.toast(&message),
+            Err(LoadError::Encrypted { name }) => {
+                self.ask_password(file, &name, password.is_some())
+            }
+            Err(LoadError::Failed(message)) => self.toast(&message),
         }
+    }
+
+    /// Ask for the password of an encrypted PDF, then open it with it.
+    fn ask_password(&self, file: &gio::File, name: &str, retry: bool) {
+        let entry = gtk::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .activates_default(true)
+            .placeholder_text("Password")
+            .build();
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("“{name}” is password-protected"))
+            .body(if retry {
+                "The password was incorrect. Please try again."
+            } else {
+                "Enter the password to open this document."
+            })
+            .extra_child(&entry)
+            .close_response("cancel")
+            .default_response("open")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("open", "_Open")]);
+        dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+
+        let weak = self.weak();
+        let file = file.clone();
+        let password = entry.clone();
+        dialog.choose(
+            Some(&self.0.window),
+            gio::Cancellable::NONE,
+            move |response| {
+                if response == "open"
+                    && let Some(viewer) = Self::upgrade(&weak)
+                {
+                    viewer.open_with_password(&file, Some(&password.text()));
+                }
+            },
+        );
+        entry.grab_focus();
     }
 
     /// Write unsaved changes into the PDF. Does nothing if there are none.
     /// Returns `false` if the changes could not be written.
     fn save(&self) -> bool {
-        let (file, name, changes, index) = {
+        let (file, name, changes, index, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
                 return true;
@@ -933,6 +995,7 @@ impl Viewer {
                 doc.name.clone(),
                 doc.changes(),
                 doc.page.index(),
+                doc.password.clone(),
             )
         };
         if changes.is_empty() {
@@ -943,13 +1006,13 @@ impl Viewer {
             self.toast("Only local files can be saved");
             return false;
         };
-        if let Err(message) = save::save_rotations(&path, &changes) {
+        if let Err(message) = save::save_rotations(&path, &changes, password.as_deref()) {
             self.toast(&format!("Could not save “{name}”: {message}"));
             return false;
         }
 
         // Reload: the rotation now lives in the file itself.
-        match OpenDocument::load(&file) {
+        match OpenDocument::load(&file, password.as_deref()) {
             Ok(mut doc) => {
                 if let Some(page) = doc.document.page(index) {
                     doc.page = page;
@@ -963,7 +1026,11 @@ impl Viewer {
                 state.search = None;
                 state.search_generation += 1;
             }
-            Err(message) => {
+            Err(LoadError::Encrypted { .. }) => {
+                self.toast("Saved, but reloading failed: the password was not accepted");
+                return true;
+            }
+            Err(LoadError::Failed(message)) => {
                 // The changes are on disk; the window is just out of date.
                 self.toast(&format!("Saved, but reloading failed: {message}"));
                 return true;

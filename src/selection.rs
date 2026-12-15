@@ -175,8 +175,10 @@ mod pdf_tests {
     use super::*;
 
     /// Build a two-page PDF with a real text layer and open it with poppler.
-    fn sample_document() -> (Document, std::path::PathBuf) {
-        let path = std::env::temp_dir().join(format!("makula-test-{}.pdf", std::process::id()));
+    /// Tests run in parallel, so each one passes its own `name`.
+    fn sample_document(name: &str) -> (Document, std::path::PathBuf) {
+        let path =
+            std::env::temp_dir().join(format!("makula-test-{}-{name}.pdf", std::process::id()));
         {
             let surface = cairo::PdfSurface::new(400.0, 300.0, &path).unwrap();
             let cr = cairo::Context::new(&surface).unwrap();
@@ -196,7 +198,7 @@ mod pdf_tests {
 
     #[test]
     fn extracts_text_for_every_selection_kind() {
-        let (doc, path) = sample_document();
+        let (doc, path) = sample_document("text");
         assert_eq!(doc.n_pages(), 2);
 
         assert_eq!(Selection::None.text(&doc), None);
@@ -237,7 +239,7 @@ mod pdf_tests {
 
     #[test]
     fn highlights_only_the_selected_page() {
-        let (doc, path) = sample_document();
+        let (doc, path) = sample_document("highlight");
         let first = doc.page(0).unwrap();
         let second = doc.page(1).unwrap();
 
