@@ -27,6 +27,7 @@ pub enum Command {
     Copy,
     ClearSelection,
     Open,
+    Save,
     Help,
     About,
     Quit,
@@ -238,6 +239,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: Some(("o", "Open")),
     },
     CommandInfo {
+        command: Command::Save,
+        action: "save",
+        group: Group::Application,
+        description: "Save changes (e.g. rotation) into the PDF, if there are any",
+        keys: &["s", "Ctrl+S"],
+        footer: Some(("s", "Save")),
+    },
+    CommandInfo {
         command: Command::Help,
         action: "help",
         group: Group::Application,
@@ -288,6 +297,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
             Key::a => Some(SelectDocument),
             Key::c => Some(Copy),
             Key::o => Some(Open),
+            Key::s => Some(Save),
             Key::q => Some(Quit),
             Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
             Key::minus | Key::KP_Subtract => Some(ZoomOut),
@@ -319,6 +329,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::y => Some(Copy),
         Key::Escape => Some(ClearSelection),
         Key::o => Some(Open),
+        Key::s => Some(Save),
         Key::question => Some(Help),
         Key::i => Some(About),
         Key::q => Some(Quit),
@@ -348,6 +359,8 @@ mod tests {
         assert_eq!(for_key(Key::q, none), Some(Command::Quit));
         assert_eq!(for_key(Key::question, M::SHIFT_MASK), Some(Command::Help));
         assert_eq!(for_key(Key::i, none), Some(Command::About));
+        assert_eq!(for_key(Key::s, none), Some(Command::Save));
+        assert_eq!(for_key(Key::s, M::CONTROL_MASK), Some(Command::Save));
     }
 
     #[test]
@@ -409,6 +422,7 @@ mod tests {
             Command::Copy,
             Command::ClearSelection,
             Command::Open,
+            Command::Save,
             Command::Help,
             Command::About,
             Command::Quit,

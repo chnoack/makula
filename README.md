@@ -13,6 +13,7 @@ Built with GTK 4, libadwaita and Poppler.
 - Page turns forwards and backwards (keyboard, scroll wheel, header buttons)
 - Zoom with `+` / `-` (header buttons, Ctrl+scroll and pinch work too), with panning when zoomed in
 - Rotation in 90° steps with `r` / `l` (current page) and `R` / `L` (all pages)
+- `s` saves changes back into the PDF. The file is only written if something changed; the title shows “Edited” until then. Changes are appended as an incremental update (the original bytes stay untouched) via a temporary file that atomically replaces the original
 - Text selection with the mouse (drag; double-click for a word, triple-click for a line)
 - Copy to the system clipboard (mouse selections also go to the primary selection for middle-click paste)
 - A ratatui-style footer listing the shortcuts. Every entry is clickable, so each keyboard command also works with the mouse
@@ -36,6 +37,7 @@ Built with GTK 4, libadwaita and Poppler.
 | `y`                      | Copy the selection (also `Ctrl+C`)       |
 | `Esc`                    | Clear the selection                      |
 | `o`                      | Open a document                          |
+| `s`                      | Save changes (rotation) into the PDF — only if there are any |
 | `?`                      | Navigation and shortcut help             |
 | `i`                      | Application information                  |
 | `q`                      | Quit                                     |
@@ -88,6 +90,7 @@ src/
 ├── selection.rs  selection model and text extraction (Poppler)
 ├── layout.rs     zoom, page fitting and coordinate conversion
 ├── rotation.rs   90° page rotation maths
+├── save.rs       writing changes back into the PDF (lopdf, incremental update)
 ├── footer.rs     ratatui-style shortcut footer
 ├── dialogs.rs    help and about modals
 └── style.rs      stylesheet

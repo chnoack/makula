@@ -12,6 +12,7 @@ use crate::dialogs;
 use crate::footer::Footer;
 use crate::layout::{self, PageLayout, Zoom};
 use crate::rotation::Rotation;
+use crate::save;
 use crate::selection::{Granularity, Selection};
 
 /// Delay before re-rendering a page at full quality after a resize.
@@ -26,6 +27,7 @@ const WHEEL_SCROLL_STEP: f64 = 60.0;
 const PAN_END: f64 = 1e9;
 
 struct OpenDocument {
+    file: gio::File,
     document: poppler::Document,
     name: String,
     n_pages: i32,
@@ -36,6 +38,41 @@ struct OpenDocument {
 }
 
 impl OpenDocument {
+    fn load(file: &gio::File) -> Result<Self, String> {
+        let name = file
+            .path()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| file.uri().to_string());
+        let document = poppler::Document::from_gfile(file, None, gio::Cancellable::NONE)
+            .map_err(|e| format!("Could not open “{name}”: {}", e.message()))?;
+        let n_pages = document.n_pages();
+        let page = document
+            .page(0)
+            .ok_or_else(|| format!("“{name}” has no pages"))?;
+        Ok(OpenDocument {
+            file: file.clone(),
+            document,
+            name,
+            n_pages,
+            page,
+            rotations: vec![Rotation::default(); n_pages.max(0) as usize],
+        })
+    }
+
+    /// Unsaved changes, as `(page index, degrees clockwise)`.
+    fn changes(&self) -> Vec<(usize, u16)> {
+        self.rotations
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.degrees() != 0)
+            .map(|(i, r)| (i, r.degrees()))
+            .collect()
+    }
+
+    fn is_edited(&self) -> bool {
+        self.rotations.iter().any(|r| r.degrees() != 0)
+    }
+
     fn rotation(&self) -> Rotation {
         self.rotations
             .get(self.page.index() as usize)
@@ -172,6 +209,13 @@ impl Viewer {
             .build();
         header.pack_start(&open_button);
 
+        let save_button = gtk::Button::builder()
+            .icon_name("document-save-symbolic")
+            .action_name("win.save")
+            .tooltip_text("Save Changes (s)")
+            .build();
+        header.pack_start(&save_button);
+
         let prev = gtk::Button::builder()
             .icon_name("go-previous-symbolic")
             .action_name("win.prev-page")
@@ -285,6 +329,9 @@ impl Viewer {
         rotate_menu.append(Some("Rotate All Pages Left"), Some("win.rotate-all-left"));
         rotate_menu.append(Some("Rotate All Pages Right"), Some("win.rotate-all-right"));
         menu.append_section(None, &rotate_menu);
+        let file_menu = gio::Menu::new();
+        file_menu.append(Some("Save Changes"), Some("win.save"));
+        menu.append_section(None, &file_menu);
         let context_menu = gtk::PopoverMenu::from_model(Some(&menu));
         context_menu.set_parent(&canvas);
         context_menu.set_has_arrow(false);
@@ -521,26 +568,7 @@ impl Viewer {
     // ---- documents -----------------------------------------------------------
 
     pub fn open(&self, file: &gio::File) {
-        let display_name = file
-            .path()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| file.uri().to_string());
-
-        let loaded = poppler::Document::from_gfile(file, None, gio::Cancellable::NONE)
-            .map_err(|e| e.message().to_string())
-            .and_then(|document| {
-                let n_pages = document.n_pages();
-                let page = document.page(0).ok_or("The document has no pages")?;
-                Ok(OpenDocument {
-                    document,
-                    name: display_name.clone(),
-                    n_pages,
-                    page,
-                    rotations: vec![Rotation::default(); n_pages.max(0) as usize],
-                })
-            });
-
-        match loaded {
+        match OpenDocument::load(file) {
             Ok(doc) => {
                 {
                     let mut state = self.0.state.borrow_mut();
@@ -556,10 +584,58 @@ impl Viewer {
                 self.refresh();
                 self.0.canvas.queue_draw();
             }
+            Err(message) => self.toast(&message),
+        }
+    }
+
+    /// Write unsaved changes into the PDF. Does nothing if there are none.
+    fn save(&self) {
+        let (file, name, changes, index) = {
+            let state = self.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return;
+            };
+            (
+                doc.file.clone(),
+                doc.name.clone(),
+                doc.changes(),
+                doc.page.index(),
+            )
+        };
+        if changes.is_empty() {
+            self.toast("No changes to save");
+            return;
+        }
+        let Some(path) = file.path() else {
+            self.toast("Only local files can be saved");
+            return;
+        };
+        if let Err(message) = save::save_rotations(&path, &changes) {
+            self.toast(&format!("Could not save “{name}”: {message}"));
+            return;
+        }
+
+        // Reload: the rotation now lives in the file itself.
+        match OpenDocument::load(&file) {
+            Ok(mut doc) => {
+                if let Some(page) = doc.document.page(index) {
+                    doc.page = page;
+                }
+                let mut state = self.0.state.borrow_mut();
+                state.doc = Some(doc);
+                // Selections are stored in the old page orientation.
+                state.selection = Selection::None;
+                state.drag = None;
+            }
             Err(message) => {
-                self.toast(&format!("Could not open “{display_name}”: {message}"));
+                self.toast(&format!("Saved, but reloading failed: {message}"));
+                return;
             }
         }
+        self.0.rendered.replace(None);
+        self.refresh();
+        self.0.canvas.queue_draw();
+        self.toast(&format!("Saved “{name}”"));
     }
 
     fn choose_file(&self) {
@@ -618,6 +694,7 @@ impl Viewer {
             Command::ClearSelection => self.set_selection(Selection::None),
             Command::Copy => self.copy(),
             Command::Open => self.choose_file(),
+            Command::Save => self.save(),
             Command::Help => dialogs::show_help(&self.0.window),
             Command::About => dialogs::show_about(&self.0.window),
             Command::Quit => {
@@ -886,7 +963,12 @@ impl Viewer {
                 let index = doc.page.index();
                 let has_selection = !state.selection.is_none();
                 let scale = self.layout().map_or(1.0, |l| l.scale);
-                self.0.title.set_title(&doc.name);
+                let title = if doc.is_edited() {
+                    format!("{} — Edited", doc.name)
+                } else {
+                    doc.name.clone()
+                };
+                self.0.title.set_title(&title);
                 let degrees = doc.rotation().degrees();
                 let rotated = if degrees == 0 {
                     String::new()
@@ -911,10 +993,11 @@ impl Viewer {
                     "rotate-page-left",
                     "rotate-all-right",
                     "rotate-all-left",
+                    "save",
                 ] {
                     enable(name, true);
                 }
-                window.set_title(Some(&format!("{} — {}", doc.name, crate::APP_NAME)));
+                window.set_title(Some(&format!("{title} — {}", crate::APP_NAME)));
                 enable("prev-page", index > 0);
                 enable("first-page", index > 0);
                 enable("next-page", index + 1 < doc.n_pages);
@@ -950,6 +1033,7 @@ impl Viewer {
                     "rotate-page-left",
                     "rotate-all-right",
                     "rotate-all-left",
+                    "save",
                 ] {
                     enable(name, false);
                 }
