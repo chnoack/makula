@@ -22,7 +22,9 @@ Built with GTK 4, libadwaita and Poppler.
   previous match, turning pages and panning zoomed pages as needed. Smart
   case like vim: a query with a capital letter is case-sensitive. Long
   documents are searched in the background, starting at the current page
-- **Zoom**: `+` / `-` step from 10 % to 800 %, `0` fits the page again;
+- **Zoom**: `+` / `-` step from 10 % to 800 %, `0` fits the page again,
+  `F` toggles fit-to-width (the page fills the window horizontally and is
+  scrolled vertically);
   header buttons, Ctrl+scroll and touchpad pinch work too. Zoomed pages can
   be panned with the arrow keys, the scroll wheel or the touchpad. The header
   shows the page number, zoom level and rotation
@@ -56,6 +58,7 @@ Built with GTK 4, libadwaita and Poppler.
 | `n` / `N`                 | Next / previous search match                                 |
 | `+` / `-`                 | Zoom in / out (also `=`, keypad `+` `-`, `Ctrl++`, `Ctrl+-`) |
 | `0`                       | Fit the page to the window (also `Ctrl+0`)                   |
+| `F`                       | Toggle between fitting the page's width and the whole page   |
 | `r` / `l`                 | Rotate the current page 90° right / left                     |
 | `R` / `L`                 | Rotate all pages 90° right / left                            |
 | `v`                       | Select the text of the current page                          |
@@ -79,7 +82,7 @@ Built with GTK 4, libadwaita and Poppler.
 | Shift + wheel            | Pan sideways when zoomed in                              |
 | Ctrl + scroll, pinch     | Zoom around the pointer                                  |
 | Click a thumbnail        | Go to that page                                          |
-| Right-click on the page  | Copy, select page / all, zoom, rotate page / all pages, save |
+| Right-click on the page  | Copy, select page / all, zoom (incl. fit page / width), rotate page / all pages, save |
 | Header buttons           | Left: thumbnails, open, save. Right: rotate left / right, zoom out / in, previous / next page |
 | Footer entries           | Run the listed command                                   |
 | Drop a PDF on the window | Open it                                                  |

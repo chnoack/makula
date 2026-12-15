@@ -390,6 +390,7 @@ impl Viewer {
         zoom_menu.append(Some("Zoom In"), Some("win.zoom-in"));
         zoom_menu.append(Some("Zoom Out"), Some("win.zoom-out"));
         zoom_menu.append(Some("Zoom to Fit"), Some("win.zoom-fit"));
+        zoom_menu.append(Some("Zoom to Width"), Some("win.zoom-fit-width"));
         menu.append_section(None, &zoom_menu);
         let rotate_menu = gio::Menu::new();
         rotate_menu.append(Some("Rotate Page Left"), Some("win.rotate-page-left"));
@@ -713,7 +714,13 @@ impl Viewer {
 
     fn open_search_bar(&self) {
         // Show the previous query again, so Enter continues where n/N left off.
-        let query = self.0.state.borrow().search.as_ref().map(|s| s.query.clone());
+        let query = self
+            .0
+            .state
+            .borrow()
+            .search
+            .as_ref()
+            .map(|s| s.query.clone());
         self.0.search_bar.set_search_mode(true);
         if let Some(query) = query {
             self.0.search_entry.set_text(&query);
@@ -1084,6 +1091,11 @@ impl Viewer {
             Command::ZoomIn => self.zoom_step(true, None),
             Command::ZoomOut => self.zoom_step(false, None),
             Command::ZoomFit => self.zoom_to(Zoom::Fit, None, true),
+            Command::ZoomFitWidth => {
+                let fit_width = self.0.state.borrow().zoom == Zoom::FitWidth;
+                let zoom = if fit_width { Zoom::Fit } else { Zoom::FitWidth };
+                self.zoom_to(zoom, None, true);
+            }
             Command::RotatePageRight => self.rotate(false, true),
             Command::RotatePageLeft => self.rotate(false, false),
             Command::RotateAllRight => self.rotate(true, true),
@@ -1207,6 +1219,7 @@ impl Viewer {
         let Some(layout) = self.layout() else { return };
         let zoom = match zoom {
             Zoom::Fit => Zoom::Fit,
+            Zoom::FitWidth => Zoom::FitWidth,
             Zoom::Scale(scale) => Zoom::Scale(layout::clamp_scale(scale)),
         };
         let (ax, ay) = anchor.unwrap_or((
@@ -1219,7 +1232,8 @@ impl Viewer {
                 return;
             }
             state.pan = match zoom {
-                Zoom::Fit => (0.0, 0.0),
+                // Fitted views start at the top of the page.
+                Zoom::Fit | Zoom::FitWidth => (0.0, 0.0),
                 Zoom::Scale(scale) => layout.pan_for_zoom(ax, ay, scale),
             };
             state.zoom = zoom;
@@ -1427,6 +1441,7 @@ impl Viewer {
                 enable("zoom-in", scale < layout::MAX_SCALE);
                 enable("zoom-out", scale > layout::MIN_SCALE);
                 enable("zoom-fit", state.zoom != Zoom::Fit);
+                enable("zoom-fit-width", true);
                 for name in [
                     "scroll-up",
                     "scroll-down",
@@ -1496,6 +1511,7 @@ impl Viewer {
                     "zoom-in",
                     "zoom-out",
                     "zoom-fit",
+                    "zoom-fit-width",
                     "scroll-up",
                     "scroll-down",
                     "scroll-left",

@@ -19,6 +19,7 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ZoomFit,
+    ZoomFitWidth,
     RotatePageRight,
     RotatePageLeft,
     RotateAllRight,
@@ -179,6 +180,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Zoom,
         description: "Fit the page to the window",
         keys: &["0", "Ctrl+0"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::ZoomFitWidth,
+        action: "zoom-fit-width",
+        group: Group::Zoom,
+        description: "Toggle between fitting the page's width and the whole page",
+        keys: &["F"],
         footer: None,
     },
     CommandInfo {
@@ -363,6 +372,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
         Key::_0 | Key::KP_0 => Some(ZoomFit),
+        Key::F => Some(ZoomFitWidth),
         Key::space if shift => Some(PrevPage),
         Key::space => Some(NextPage),
         Key::Home | Key::KP_Home | Key::g => Some(FirstPage),
@@ -422,6 +432,8 @@ mod tests {
         assert_eq!(for_key(Key::KP_Add, none), Some(Command::ZoomIn));
         assert_eq!(for_key(Key::KP_Subtract, none), Some(Command::ZoomOut));
         assert_eq!(for_key(Key::_0, none), Some(Command::ZoomFit));
+        assert_eq!(for_key(Key::F, M::SHIFT_MASK), Some(Command::ZoomFitWidth));
+        assert_eq!(for_key(Key::f, none), None);
         assert_eq!(for_key(Key::minus, M::CONTROL_MASK), Some(Command::ZoomOut));
     }
 
@@ -463,6 +475,7 @@ mod tests {
             Command::ZoomIn,
             Command::ZoomOut,
             Command::ZoomFit,
+            Command::ZoomFitWidth,
             Command::RotatePageRight,
             Command::RotatePageLeft,
             Command::RotateAllRight,

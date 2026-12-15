@@ -15,6 +15,8 @@ pub enum Zoom {
     /// Fit the whole page into the window.
     #[default]
     Fit,
+    /// Fill the window's width; the page may be taller than the window.
+    FitWidth,
     /// A fixed scale in logical pixels per PDF point (1.0 = 100 %).
     Scale(f64),
 }
@@ -87,6 +89,8 @@ impl PageLayout {
     ) -> Self {
         let scale = match zoom {
             Zoom::Fit => Self::fit_scale(canvas_w, canvas_h, page_w, page_h),
+            Zoom::FitWidth if page_w > 0.0 => canvas_w.max(1.0) / page_w,
+            Zoom::FitWidth => 1.0,
             Zoom::Scale(s) => s,
         };
         let (x, pan_x, max_pan_x) = axis(canvas_w, page_w * scale, pan.0);
@@ -194,6 +198,21 @@ mod tests {
         assert_eq!(l.pan_y, 0.0);
         // Scrolled to the far right: the page's right edge meets the canvas edge.
         assert_eq!(l.x + l.width(), 800.0);
+    }
+
+    #[test]
+    fn fit_width_fills_the_width_and_scrolls_vertically() {
+        let l = PageLayout::place(800.0, 600.0, 612.0, 792.0, Zoom::FitWidth, (0.0, 0.0));
+        assert_eq!((l.x, l.width()), (0.0, 800.0));
+        assert_eq!(l.y, 0.0);
+        assert!(l.max_pan_y > 0.0);
+        assert_eq!(l.max_pan_x, 0.0);
+
+        // A landscape page that fits by width stays vertically centred.
+        let l = PageLayout::place(800.0, 600.0, 842.0, 595.0, Zoom::FitWidth, (0.0, 0.0));
+        assert_eq!(l.width(), 800.0);
+        assert_eq!(l.max_pan_y, 0.0);
+        assert!(l.y > 0.0);
     }
 
     #[test]
