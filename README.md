@@ -150,6 +150,18 @@ cargo run --release -- path/to/document.pdf
 cargo test
 ```
 
+Before a release, check the dependencies for known vulnerabilities (RustSec),
+licenses compatible with MIT, duplicates and their sources
+(configured in `deny.toml`):
+
+```sh
+cargo install --locked cargo-deny   # once
+cargo deny check
+```
+
+PDF parsing and rendering happen in the system's Poppler library, so keeping
+the system packages up to date matters as much as the Rust dependencies.
+
 To install locally:
 
 ```sh

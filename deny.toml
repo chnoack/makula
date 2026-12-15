@@ -1,0 +1,57 @@
+# cargo-deny: checks the dependency tree before a release.
+#
+#     cargo install --locked cargo-deny   # once
+#     cargo deny check                    # advisories, licenses, bans, sources
+#
+# See https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Makula only runs on Linux; skip dependencies of other platforms.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# RustSec advisory database: known vulnerabilities, unsound or yanked crates.
+# Unmaintained crates are reported for direct and transitive dependencies.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Everything Makula ships with must be compatible with its MIT license.
+# Crates offering a choice ("MIT OR Apache-2.0 OR LGPL-2.1-or-later") pass
+# when one of the options is listed here.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+# Build-time helper (via system-deps → cfg-expr); Apache-2.0 with the LLVM
+# exception only grants extra permissions.
+[[licenses.exceptions]]
+crate = "target-lexicon"
+allow = ["Apache-2.0 WITH LLVM-exception"]
+
+[licenses.private]
+# Makula itself is not published to a registry.
+ignore = true
+
+[bans]
+# Two versions of the same crate only bloat the binary; report, don't fail.
+multiple-versions = "warn"
+wildcards = "deny"
+skip = [
+    # Build-time only: libadwaita-sys and poppler-sys-rs still use 7.x,
+    # the other gtk-rs bindings 9.x. Goes away when they update.
+    { crate = "system-deps@7.0.8", reason = "pinned by libadwaita-sys and poppler-sys-rs" },
+]
+
+[sources]
+# Crates come from crates.io only: no git or third-party registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
