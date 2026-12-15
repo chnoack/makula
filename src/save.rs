@@ -231,6 +231,62 @@ fn changed_pages(
     Ok(changed)
 }
 
+/// View types of a destination (PDF 32000, 12.3.2.2).
+const DESTINATION_VIEWS: [&[u8]; 8] = [
+    b"XYZ", b"Fit", b"FitH", b"FitV", b"FitR", b"FitB", b"FitBH", b"FitBV",
+];
+
+/// Point destinations on the `deleted` pages (bookmarks, links, named
+/// destinations) at the nearest page that stays: the next one, or the
+/// previous one at the end, showing the whole page. Removing the page from
+/// them instead would leave broken entries behind.
+fn retarget_destinations(doc: &mut Document, deleted: &[usize]) {
+    let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let kept = |i: usize| deleted.binary_search(&i).is_err();
+    let mut target = BTreeMap::new();
+    for (index, &id) in pages.iter().enumerate().filter(|&(i, _)| !kept(i)) {
+        let after = (index..pages.len()).find(|&i| kept(i));
+        let nearest = after.or_else(|| (0..index).rev().find(|&i| kept(i)));
+        if let Some(nearest) = nearest {
+            target.insert(id, pages[nearest]);
+        }
+    }
+
+    fn visit(object: &mut Object, target: &BTreeMap<ObjectId, ObjectId>) {
+        match object {
+            Object::Array(items) => {
+                let page = items.first().and_then(|o| o.as_reference().ok());
+                let view = items.get(1).and_then(|o| o.as_name().ok());
+                if let (Some(page), Some(view)) = (page, view)
+                    && DESTINATION_VIEWS.contains(&view)
+                {
+                    if let Some(&nearest) = target.get(&page) {
+                        *items = vec![Object::Reference(nearest), Object::Name(b"Fit".to_vec())];
+                    }
+                    return;
+                }
+                for item in items {
+                    visit(item, target);
+                }
+            }
+            Object::Dictionary(dict) => {
+                for (_, value) in dict.iter_mut() {
+                    visit(value, target);
+                }
+            }
+            Object::Stream(stream) => {
+                for (_, value) in stream.dict.iter_mut() {
+                    visit(value, target);
+                }
+            }
+            _ => {}
+        }
+    }
+    for object in doc.objects.values_mut() {
+        visit(object, &target);
+    }
+}
+
 /// `edits.rotations` with page objects instead of page indices.
 fn rotation_ids(doc: &Document, edits: &Edits) -> Result<Vec<(ObjectId, u16)>, String> {
     let indices: Vec<usize> = edits.rotations.iter().map(|&(i, _)| i).collect();
@@ -278,9 +334,9 @@ fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Ve
         if edits.deleted.len() >= n_pages {
             return Err("A PDF needs at least one page".into());
         }
+        retarget_destinations(&mut doc, &edits.deleted);
         let numbers: Vec<u32> = edits.deleted.iter().map(|&i| i as u32 + 1).collect();
-        // Removes the pages and every reference to them (outline entries,
-        // links).
+        // Removes the pages and every other reference to them.
         doc.delete_pages(&numbers);
     }
     for (id, dict) in changed_pages(&doc, &rotations, order.as_deref())? {
@@ -793,5 +849,106 @@ mod tests {
         for path in [&path, &target] {
             fs::remove_file(path).unwrap();
         }
+    }
+
+    /// The page (as an index) and view of every bookmark, in order.
+    fn bookmarks(path: &Path) -> Vec<(String, Option<usize>, Vec<u8>)> {
+        let doc = Document::load(path).unwrap();
+        let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
+        let outlines = doc
+            .catalog()
+            .unwrap()
+            .get(b"Outlines")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let mut item = doc
+            .get_dictionary(outlines)
+            .unwrap()
+            .get(b"First")
+            .ok()
+            .cloned();
+        let mut found = Vec::new();
+        while let Some(Object::Reference(id)) = item {
+            let dict = doc.get_dictionary(id).unwrap();
+            let title = String::from_utf8_lossy(dict.get(b"Title").unwrap().as_str().unwrap());
+            let dest = dict.get(b"Dest").unwrap().as_array().unwrap();
+            let page = dest[0]
+                .as_reference()
+                .ok()
+                .and_then(|p| pages.iter().position(|&q| q == p));
+            let view = dest
+                .get(1)
+                .and_then(|v| v.as_name().ok())
+                .unwrap_or_default()
+                .to_vec();
+            found.push((title.into_owned(), page, view));
+            item = dict.get(b"Next").ok().cloned();
+        }
+        found
+    }
+
+    #[test]
+    fn bookmarks_on_deleted_pages_move_to_the_nearest_page() {
+        use lopdf::dictionary;
+        let path = nested_sample("bookmarks");
+        let mut doc = Document::load(&path).unwrap();
+        let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
+        let outlines = doc.new_object_id();
+        let ids: Vec<ObjectId> = (0..3).map(|_| doc.new_object_id()).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            let mut item = dictionary! {
+                "Title" => Object::string_literal(format!("to {}", i + 1)),
+                "Parent" => outlines,
+                "Dest" => vec![pages[i].into(), "XYZ".into(), 0.into(), 400.into(), Object::Null],
+            };
+            if i > 0 {
+                item.set("Prev", ids[i - 1]);
+            }
+            if i < 2 {
+                item.set("Next", ids[i + 1]);
+            }
+            doc.objects.insert(id, Object::Dictionary(item));
+        }
+        doc.objects.insert(
+            outlines,
+            Object::Dictionary(dictionary! {
+                "Type" => "Outlines", "First" => ids[0], "Last" => ids[2], "Count" => 3,
+            }),
+        );
+        let catalog = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        doc.get_dictionary_mut(catalog)
+            .unwrap()
+            .set("Outlines", outlines);
+        doc.save(&path).unwrap();
+
+        save(&path, &delete(&[1, 2]), None).unwrap();
+        // Page 1 keeps its exact view; pages 2 and 3 are gone, and their
+        // bookmarks show the whole of the only page left.
+        let expected = [
+            ("to 1".to_owned(), Some(0), b"XYZ".to_vec()),
+            ("to 2".to_owned(), Some(0), b"Fit".to_vec()),
+            ("to 3".to_owned(), Some(0), b"Fit".to_vec()),
+        ];
+        assert_eq!(bookmarks(&path), expected);
+        assert!(qpdf_check(&path));
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn deleted_pages_retarget_to_the_following_page() {
+        let mut doc = Document::load(nested_sample("retarget")).unwrap();
+        let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
+        let mut link = Object::Array(vec![pages[1].into(), "Fit".into()]);
+        // Not destinations: page tree arrays and other references stay.
+        let kids = Object::Array(vec![pages[1].into(), pages[2].into()]);
+        doc.objects.insert((900, 0), link.clone());
+        doc.objects.insert((901, 0), kids.clone());
+        retarget_destinations(&mut doc, &[1]);
+        if let Object::Array(items) = &mut link {
+            items[0] = pages[2].into();
+        }
+        assert_eq!(doc.objects[&(900, 0)], link);
+        assert_eq!(doc.objects[&(901, 0)], kids);
     }
 }

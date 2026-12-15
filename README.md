@@ -121,7 +121,9 @@ just hidden behind an update. A new page order replaces the page tree with
 one flat list of pages; what a page inherited from its old parent nodes
 (fonts and other resources, page size, rotation) is copied into the page, so
 it looks the same afterwards. Links and bookmarks keep pointing at their
-pages wherever they move. The new file is first written next to the original and then atomically
+pages wherever they move; those that pointed at a deleted page show the
+nearest remaining page instead (the following one, or the one before it at
+the end). The new file is first written next to the original and then atomically
 replaces it, keeping its permissions and following symlinks. Read-only files
 are refused. After saving, the document is reloaded at the same page.
 
