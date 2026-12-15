@@ -1,0 +1,261 @@
+//! Mouse input on the page: text selection, context menu, scrolling, pinch.
+
+use adw::prelude::*;
+use gtk::{gdk, glib};
+
+use super::Viewer;
+use crate::layout::{PageLayout, Zoom};
+use crate::selection::{Granularity, Selection};
+
+#[derive(Default)]
+pub(super) struct ClickTracker {
+    pub(super) count: u32,
+    pub(super) time_us: i64,
+    pub(super) x: f64,
+    pub(super) y: f64,
+}
+
+impl ClickTracker {
+    /// Register a press and return how many presses form the current
+    /// multi-click (1 = single, 2 = double, 3 = triple, …).
+    fn press(&mut self, x: f64, y: f64) -> u32 {
+        let settings = gtk::Settings::default();
+        let max_time_us =
+            settings.as_ref().map_or(400, |s| s.gtk_double_click_time()) as i64 * 1000;
+        let max_dist = settings
+            .as_ref()
+            .map_or(5, |s| s.gtk_double_click_distance()) as f64;
+        let now = glib::monotonic_time();
+        let close = (x - self.x).hypot(y - self.y) <= max_dist;
+        self.count = if close && now - self.time_us <= max_time_us {
+            self.count + 1
+        } else {
+            1
+        };
+        self.time_us = now;
+        self.x = x;
+        self.y = y;
+        self.count
+    }
+}
+
+pub(super) struct Drag {
+    pub(super) anchor: (f64, f64),
+    pub(super) granularity: Granularity,
+}
+
+impl Viewer {
+    pub(super) fn setup_canvas(&self) {
+        let canvas = &self.0.canvas;
+
+        let weak = self.weak();
+        canvas.set_draw_func(move |_, cr, width, height| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.draw(cr, width as f64, height as f64);
+            }
+        });
+
+        // The zoom percentage depends on the canvas size.
+        let weak = self.weak();
+        canvas.connect_resize(move |_, _, _| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.refresh();
+            }
+        });
+
+        // Text selection by dragging, with double/triple click for words/lines.
+        let drag = gtk::GestureDrag::new();
+        drag.set_button(gdk::BUTTON_PRIMARY);
+        let weak = self.weak();
+        drag.connect_drag_begin(move |_, x, y| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.0.canvas.grab_focus();
+                viewer.begin_selection(x, y);
+            }
+        });
+        let weak = self.weak();
+        drag.connect_drag_update(move |gesture, dx, dy| {
+            if let (Some(viewer), Some((x, y))) = (Self::upgrade(&weak), gesture.start_point()) {
+                viewer.update_selection(x + dx, y + dy);
+            }
+        });
+        let weak = self.weak();
+        drag.connect_drag_end(move |_, _, _| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.end_selection();
+            }
+        });
+        canvas.add_controller(drag);
+
+        // Context menu.
+        let right_click = gtk::GestureClick::new();
+        right_click.set_button(gdk::BUTTON_SECONDARY);
+        let weak = self.weak();
+        right_click.connect_pressed(move |_, _, x, y| {
+            if let Some(viewer) = Self::upgrade(&weak)
+                && viewer.0.state.borrow().doc.is_some()
+            {
+                let menu = &viewer.0.context_menu;
+                menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                menu.popup();
+            }
+        });
+        canvas.add_controller(right_click);
+
+        // Scroll: pan a zoomed page, otherwise turn pages; Ctrl+scroll zooms.
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        let weak = self.weak();
+        scroll.connect_scroll_begin(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.0.state.borrow_mut().scroll_acc = 0.0;
+            }
+        });
+        let weak = self.weak();
+        scroll.connect_scroll(move |controller, dx, dy| match Self::upgrade(&weak) {
+            Some(viewer) => viewer.on_scroll(controller, dx, dy),
+            None => glib::Propagation::Proceed,
+        });
+        canvas.add_controller(scroll);
+
+        // Touchpad pinch zoom.
+        let pinch = gtk::GestureZoom::new();
+        let weak = self.weak();
+        pinch.connect_begin(move |_, _| {
+            if let Some(viewer) = Self::upgrade(&weak)
+                && let Some(layout) = viewer.layout()
+            {
+                viewer.0.state.borrow_mut().pinch_start = layout.scale;
+            }
+        });
+        let weak = self.weak();
+        pinch.connect_scale_changed(move |gesture, delta| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                let start = viewer.0.state.borrow().pinch_start;
+                let anchor = gesture.bounding_box_center();
+                viewer.zoom_to(Zoom::Scale(start * delta), anchor, false);
+            }
+        });
+        canvas.add_controller(pinch);
+
+        // I-beam cursor over the page.
+        let motion = gtk::EventControllerMotion::new();
+        let weak = self.weak();
+        motion.connect_motion(move |_, x, y| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.0.state.borrow_mut().pointer = Some((x, y));
+                let over_page = viewer.layout().is_some_and(|l| l.contains(x, y));
+                viewer.0.canvas.set_cursor_from_name(Some(if over_page {
+                    "text"
+                } else {
+                    "default"
+                }));
+            }
+        });
+        canvas.add_controller(motion);
+    }
+
+    pub(super) fn set_selection(&self, selection: Selection) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            if state.doc.is_none() || state.selection == selection {
+                return;
+            }
+            state.selection = selection;
+        }
+        self.update_view();
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let state = self.0.state.borrow();
+        let doc = state.doc.as_ref()?;
+        state.selection.text(&doc.document)
+    }
+
+    pub(super) fn copy(&self) {
+        let (has_selection, text) = {
+            let has = !self.0.state.borrow().selection.is_none();
+            (has, if has { self.selected_text() } else { None })
+        };
+        match text {
+            Some(text) => {
+                self.0.window.clipboard().set_text(&text);
+                let chars = text.chars().count();
+                self.toast(&format!(
+                    "Copied {chars} character{}",
+                    if chars == 1 { "" } else { "s" }
+                ));
+            }
+            None if has_selection => self.toast("The selection contains no text"),
+            None => self.toast("Nothing selected"),
+        }
+    }
+
+    /// Widget position → unrotated page point.
+    fn page_point(&self, layout: PageLayout, x: f64, y: f64) -> Option<(f64, f64)> {
+        let state = self.0.state.borrow();
+        Some(state.doc.as_ref()?.to_page(layout.to_page(x, y)))
+    }
+
+    fn begin_selection(&self, x: f64, y: f64) {
+        let Some(layout) = self.layout() else { return };
+        let Some(anchor) = self.page_point(layout, x, y) else {
+            return;
+        };
+        let selection = {
+            let mut state = self.0.state.borrow_mut();
+            let Some(page) = state.doc.as_ref().map(|d| d.page.index()) else {
+                return;
+            };
+            let clicks = state.clicks.press(x, y);
+            let granularity = Granularity::from_clicks(clicks);
+            state.drag = Some(Drag {
+                anchor,
+                granularity,
+            });
+            if clicks > 1 && layout.contains(x, y) {
+                Selection::Area {
+                    page,
+                    x1: anchor.0,
+                    y1: anchor.1,
+                    x2: anchor.0,
+                    y2: anchor.1,
+                    granularity,
+                }
+            } else {
+                Selection::None
+            }
+        };
+        self.set_selection(selection);
+    }
+
+    fn update_selection(&self, x: f64, y: f64) {
+        let Some(layout) = self.layout() else { return };
+        let Some((x2, y2)) = self.page_point(layout, x, y) else {
+            return;
+        };
+        let selection = {
+            let state = self.0.state.borrow();
+            let (Some(doc), Some(drag)) = (state.doc.as_ref(), state.drag.as_ref()) else {
+                return;
+            };
+            Selection::Area {
+                page: doc.page.index(),
+                x1: drag.anchor.0,
+                y1: drag.anchor.1,
+                x2,
+                y2,
+                granularity: drag.granularity,
+            }
+        };
+        self.set_selection(selection);
+    }
+
+    fn end_selection(&self) {
+        self.0.state.borrow_mut().drag = None;
+        // X11/Wayland convention: a mouse selection goes to the primary
+        // selection, ready for middle-click paste.
+        if let Some(text) = self.selected_text() {
+            self.0.window.primary_clipboard().set_text(&text);
+        }
+    }
+}

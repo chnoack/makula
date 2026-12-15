@@ -1,0 +1,493 @@
+//! Opening, password prompts, saving, Save As and the unsaved-changes prompt.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+
+use super::Viewer;
+use super::document::{LoadError, OpenDocument};
+use crate::layout::Zoom;
+use crate::save;
+use crate::selection::Selection;
+
+/// A folder for display, with the home folder shortened to `~`.
+fn display_folder(path: &Path) -> String {
+    let home = glib::home_dir();
+    match path.strip_prefix(&home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+impl Viewer {
+    pub fn open(&self, file: &gio::File) {
+        self.open_with_password(file, None);
+    }
+
+    fn open_with_password(&self, file: &gio::File, password: Option<&str>) {
+        match OpenDocument::load(file, password) {
+            Ok(doc) => {
+                {
+                    let mut state = self.0.state.borrow_mut();
+                    state.zoom = Zoom::Fit;
+                    state.pan = (0.0, 0.0);
+                }
+                self.set_document(doc);
+                self.0.stack.set_visible_child_name("document");
+                self.0.canvas.grab_focus();
+            }
+            Err(LoadError::Encrypted { name }) => {
+                self.ask_password(file, &name, password.is_some())
+            }
+            Err(LoadError::Failed(message)) => self.toast(&message),
+        }
+    }
+
+    /// Ask for the password of an encrypted PDF, then open it with it.
+    fn ask_password(&self, file: &gio::File, name: &str, retry: bool) {
+        let entry = gtk::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .activates_default(true)
+            .placeholder_text("Password")
+            .build();
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("“{name}” is password-protected"))
+            .body(if retry {
+                "The password was incorrect. Please try again."
+            } else {
+                "Enter the password to open this document."
+            })
+            .extra_child(&entry)
+            .close_response("cancel")
+            .default_response("open")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("open", "_Open")]);
+        dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+
+        let weak = self.weak();
+        let file = file.clone();
+        let password = entry.clone();
+        dialog.choose(
+            Some(&self.0.window),
+            gio::Cancellable::NONE,
+            move |response| {
+                if response == "open"
+                    && let Some(viewer) = Self::upgrade(&weak)
+                {
+                    viewer.open_with_password(&file, Some(&password.text()));
+                }
+            },
+        );
+        entry.grab_focus();
+    }
+
+    /// Write unsaved changes into the PDF. Does nothing if there are none.
+    /// Returns `false` if the changes could not be written.
+    pub(super) fn save(&self) -> bool {
+        let (file, name, changes, index, password) = {
+            let state = self.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return true;
+            };
+            (
+                doc.file.clone(),
+                doc.name.clone(),
+                doc.changes(),
+                doc.page.index(),
+                doc.password.clone(),
+            )
+        };
+        if changes.is_empty() {
+            self.toast("No changes to save");
+            return true;
+        }
+        let Some(path) = file.path() else {
+            self.toast("Only local files can be saved");
+            return false;
+        };
+        if let Err(message) = save::save_rotations(&path, &changes, password.as_deref()) {
+            self.toast(&format!("Could not save “{name}”: {message}"));
+            return false;
+        }
+
+        // Reload: the rotation now lives in the file itself.
+        match self.reload(&file, password.as_deref(), index) {
+            Ok(()) => self.toast(&format!("Saved “{name}”")),
+            // The changes are on disk; the window is just out of date.
+            Err(message) => self.toast(&format!("Saved, but reloading failed: {message}")),
+        }
+        true
+    }
+
+    /// Show `file` again after it was written, at page `index`, without
+    /// unsaved changes.
+    fn reload(&self, file: &gio::File, password: Option<&str>, index: i32) -> Result<(), String> {
+        let mut doc = match OpenDocument::load(file, password) {
+            Ok(doc) => doc,
+            Err(LoadError::Encrypted { .. }) => {
+                return Err("the password was not accepted".into());
+            }
+            Err(LoadError::Failed(message)) => return Err(message),
+        };
+        if let Some(page) = doc.document.page(index) {
+            doc.page = page;
+        }
+        self.set_document(doc);
+        Ok(())
+    }
+
+    /// Show `doc`. Selection and search matches are dropped: they belong to
+    /// the previous document, or its old page orientation.
+    fn set_document(&self, doc: OpenDocument) {
+        self.0.sidebar.set_document(&doc.document, &doc.rotations);
+        {
+            let mut state = self.0.state.borrow_mut();
+            state.doc = Some(doc);
+            state.selection = Selection::None;
+            state.drag = None;
+            state.search = None;
+            state.search_generation += 1;
+        }
+        self.0.rendered.replace(None);
+        self.update_view();
+    }
+
+    /// Ask for a name, folder and optional password, then save there.
+    pub(super) fn save_as(&self) {
+        let (file, name, password) = {
+            let state = self.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return;
+            };
+            (doc.file.clone(), doc.name.clone(), doc.password.clone())
+        };
+        let Some(source) = file.path() else {
+            self.toast("Only local files can be saved");
+            return;
+        };
+        let folder = Rc::new(RefCell::new(
+            source.parent().map(Path::to_owned).unwrap_or_default(),
+        ));
+
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
+        let save = gtk::Button::builder()
+            .label("_Save")
+            .use_underline(true)
+            .css_classes(["suggested-action"])
+            .build();
+        let header = adw::HeaderBar::builder()
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(false)
+            .build();
+        header.pack_start(&cancel);
+        header.pack_end(&save);
+
+        let name_row = adw::EntryRow::builder()
+            .title("Name")
+            .text(&name)
+            .activates_default(true)
+            .build();
+        let folder_row = adw::ActionRow::builder()
+            .title("Folder")
+            .subtitle(display_folder(&folder.borrow()))
+            .activatable(true)
+            .build();
+        folder_row.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));
+        let file_group = adw::PreferencesGroup::new();
+        file_group.add(&name_row);
+        file_group.add(&folder_row);
+
+        let encrypt_row = adw::SwitchRow::builder()
+            .title("Encrypt")
+            .subtitle("Require a password to open the PDF")
+            .active(password.is_some())
+            .build();
+        let password_row = adw::PasswordEntryRow::builder()
+            .title("Password")
+            .activates_default(true)
+            .build();
+        let verify_row = adw::PasswordEntryRow::builder()
+            .title("Verify Password")
+            .activates_default(true)
+            .build();
+        if let Some(password) = &password {
+            // Keep the current password unless it is changed.
+            password_row.set_text(password);
+            verify_row.set_text(password);
+        }
+        for row in [&password_row, &verify_row] {
+            encrypt_row
+                .bind_property("active", row, "visible")
+                .sync_create()
+                .build();
+        }
+        let security_group = adw::PreferencesGroup::new();
+        security_group.add(&encrypt_row);
+        security_group.add(&password_row);
+        security_group.add(&verify_row);
+
+        let page = adw::PreferencesPage::new();
+        page.add(&file_group);
+        page.add(&security_group);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&page));
+        let dialog = adw::Dialog::builder()
+            .title("Save As")
+            .content_width(460)
+            .child(&toolbar)
+            .default_widget(&save)
+            .focus_widget(&name_row)
+            .build();
+
+        // Save is possible with a name and, when encrypting, two equal
+        // non-empty passwords.
+        let validate = {
+            let (name_row, encrypt_row) = (name_row.clone(), encrypt_row.clone());
+            let (password_row, verify_row) = (password_row.clone(), verify_row.clone());
+            let save = save.clone();
+            Rc::new(move || {
+                let name = name_row.text();
+                let name = name.trim();
+                let name_ok =
+                    !name.is_empty() && !name.contains('/') && name != "." && name != "..";
+                let encrypt = encrypt_row.is_active();
+                let (password, verify) = (password_row.text(), verify_row.text());
+                if encrypt && !verify.is_empty() && password != verify {
+                    verify_row.add_css_class("error");
+                } else {
+                    verify_row.remove_css_class("error");
+                }
+                save.set_sensitive(
+                    name_ok && (!encrypt || (!password.is_empty() && password == verify)),
+                );
+            })
+        };
+        validate();
+        for row in [
+            name_row.upcast_ref::<gtk::Editable>(),
+            password_row.upcast_ref(),
+            verify_row.upcast_ref(),
+        ] {
+            let validate = validate.clone();
+            row.connect_changed(move |_| validate());
+        }
+        {
+            let validate = validate.clone();
+            encrypt_row.connect_active_notify(move |_| validate());
+        }
+
+        {
+            let window = self.0.window.clone();
+            let folder = folder.clone();
+            folder_row.connect_activated(move |row| {
+                let chooser = gtk::FileDialog::builder()
+                    .title("Choose a Folder")
+                    .modal(true)
+                    .initial_folder(&gio::File::for_path(&*folder.borrow()))
+                    .build();
+                let (folder, row) = (folder.clone(), row.clone());
+                chooser.select_folder(Some(&window), gio::Cancellable::NONE, move |result| {
+                    if let Some(path) = result.ok().and_then(|f| f.path()) {
+                        row.set_subtitle(&display_folder(&path));
+                        folder.replace(path);
+                    }
+                });
+            });
+        }
+        {
+            let dialog = dialog.clone();
+            cancel.connect_clicked(move |_| {
+                dialog.close();
+            });
+        }
+        {
+            let weak = self.weak();
+            let dialog = dialog.clone();
+            save.connect_clicked(move |_| {
+                let mut file_name = name_row.text().trim().to_owned();
+                if !file_name.to_lowercase().ends_with(".pdf") {
+                    file_name.push_str(".pdf");
+                }
+                let target = folder.borrow().join(file_name);
+                let encrypt = encrypt_row
+                    .is_active()
+                    .then(|| password_row.text().to_string());
+                dialog.close();
+                if let Some(viewer) = Self::upgrade(&weak) {
+                    viewer.save_as_to(target, encrypt, false);
+                }
+            });
+        }
+        dialog.present(Some(&self.0.window));
+    }
+
+    /// Save the document as `target`; asks first before replacing another
+    /// existing file unless `confirmed`.
+    fn save_as_to(&self, target: PathBuf, encrypt: Option<String>, confirmed: bool) {
+        let (file, changes, index, password) = {
+            let state = self.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return;
+            };
+            (
+                doc.file.clone(),
+                doc.changes(),
+                doc.page.index(),
+                doc.password.clone(),
+            )
+        };
+        let Some(source) = file.path() else {
+            return;
+        };
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let same_file = match (source.canonicalize(), target.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if !confirmed && !same_file && target.exists() {
+            let folder = target.parent().map(display_folder).unwrap_or_default();
+            let dialog = adw::AlertDialog::builder()
+                .heading(format!("Replace “{name}”?"))
+                .body(format!(
+                    "A file with this name already exists in “{folder}”. \
+                     Replacing it overwrites its contents."
+                ))
+                .close_response("cancel")
+                .default_response("cancel")
+                .build();
+            dialog.add_responses(&[("cancel", "_Cancel"), ("replace", "_Replace")]);
+            dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+            let weak = self.weak();
+            dialog.choose(
+                Some(&self.0.window),
+                gio::Cancellable::NONE,
+                move |response| {
+                    if response == "replace"
+                        && let Some(viewer) = Self::upgrade(&weak)
+                    {
+                        viewer.save_as_to(target, encrypt, true);
+                    }
+                },
+            );
+            return;
+        }
+
+        if let Err(message) = save::save_as(
+            &source,
+            password.as_deref(),
+            &changes,
+            &target,
+            encrypt.as_deref(),
+        ) {
+            self.toast(&format!("Could not save “{name}”: {message}"));
+            return;
+        }
+        // From now on this window shows the new file.
+        let new_file = gio::File::for_path(&target);
+        match self.reload(&new_file, encrypt.as_deref(), index) {
+            Ok(()) if encrypt.is_some() => self.toast(&format!("Saved “{name}”, encrypted")),
+            Ok(()) => self.toast(&format!("Saved “{name}”")),
+            Err(message) => self.toast(&format!("Saved, but opening failed: {message}")),
+        }
+    }
+
+    pub(super) fn is_edited(&self) -> bool {
+        self.0
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .is_some_and(OpenDocument::is_edited)
+    }
+
+    /// Close-request handler: ask before discarding unsaved changes.
+    pub(super) fn confirm_close(&self) -> glib::Propagation {
+        if self.0.force_close.get() || !self.is_edited() {
+            return glib::Propagation::Proceed;
+        }
+        if self.0.prompting.replace(true) {
+            // A prompt is already open; keep the window.
+            return glib::Propagation::Stop;
+        }
+
+        let name = self
+            .0
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Save changes to “{name}”?"))
+            .body("Your page rotations will be lost if you don’t save them.")
+            .close_response("cancel")
+            .default_response("save")
+            .build();
+        dialog.add_responses(&[
+            ("cancel", "_Cancel"),
+            ("discard", "_Don’t Save"),
+            ("save", "_Save"),
+        ]);
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+
+        let weak = self.weak();
+        dialog.choose(
+            Some(&self.0.window),
+            gio::Cancellable::NONE,
+            move |response| {
+                let Some(viewer) = Self::upgrade(&weak) else {
+                    return;
+                };
+                viewer.0.prompting.set(false);
+                let close = match response.as_str() {
+                    "save" => viewer.save(),
+                    "discard" => true,
+                    _ => false,
+                };
+                if close {
+                    viewer.0.force_close.set(true);
+                    viewer.0.window.close();
+                }
+            },
+        );
+        glib::Propagation::Stop
+    }
+
+    pub(super) fn choose_file(&self) {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("PDF Documents"));
+        filter.add_mime_type("application/pdf");
+        filter.add_suffix("pdf");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+
+        let dialog = gtk::FileDialog::builder()
+            .title("Open PDF")
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+
+        let weak = self.weak();
+        dialog.open(
+            Some(&self.0.window),
+            gio::Cancellable::NONE,
+            move |result| {
+                if let (Some(viewer), Ok(file)) = (Self::upgrade(&weak), result) {
+                    viewer.open(&file);
+                }
+            },
+        );
+    }
+}

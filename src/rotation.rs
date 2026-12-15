@@ -3,13 +3,15 @@
 //! Rotated coordinates are the ones on screen; page coordinates are the
 //! unrotated PDF points poppler works with (top-left origin).
 
+use gtk::cairo::Matrix;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rotation(u16);
 
 impl Rotation {
     /// Rotated by a further 90°, clockwise or counter-clockwise.
     pub fn turned(self, clockwise: bool) -> Self {
-        Rotation((self.0 + if clockwise { 90 } else { 270 }) % 360)
+        Self((self.0 + if clockwise { 90 } else { 270 }) % 360)
     }
 
     pub fn degrees(self) -> u16 {
@@ -41,18 +43,16 @@ impl Rotation {
 
     /// Page point → rotated (on-screen) point, for a `w` × `h` page.
     pub fn apply(self, px: f64, py: f64, w: f64, h: f64) -> (f64, f64) {
-        let (xx, yx, xy, yy, x0, y0) = self.matrix(w, h);
-        (xx * px + xy * py + x0, yx * px + yy * py + y0)
+        self.matrix(w, h).transform_point(px, py)
     }
 
-    /// Affine transform page → rotated space for a `w` × `h` page, as cairo
-    /// matrix components `(xx, yx, xy, yy, x0, y0)`.
-    pub fn matrix(self, w: f64, h: f64) -> (f64, f64, f64, f64, f64, f64) {
+    /// Affine transform page → rotated space for a `w` × `h` page.
+    pub fn matrix(self, w: f64, h: f64) -> Matrix {
         match self.0 {
-            90 => (0.0, 1.0, -1.0, 0.0, h, 0.0),
-            180 => (-1.0, 0.0, 0.0, -1.0, w, h),
-            270 => (0.0, -1.0, 1.0, 0.0, 0.0, w),
-            _ => (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+            90 => Matrix::new(0.0, 1.0, -1.0, 0.0, h, 0.0),
+            180 => Matrix::new(-1.0, 0.0, 0.0, -1.0, w, h),
+            270 => Matrix::new(0.0, -1.0, 1.0, 0.0, 0.0, w),
+            _ => Matrix::identity(),
         }
     }
 }
@@ -60,11 +60,6 @@ impl Rotation {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn apply(m: (f64, f64, f64, f64, f64, f64), x: f64, y: f64) -> (f64, f64) {
-        let (xx, yx, xy, yy, x0, y0) = m;
-        (xx * x + xy * y + x0, yx * x + yy * y + y0)
-    }
 
     #[test]
     fn turning_cycles() {
@@ -93,7 +88,7 @@ mod tests {
         for _ in 0..4 {
             let (rw, rh) = r.size(w, h);
             for (px, py) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h), (123.0, 456.0)] {
-                let (rx, ry) = apply(r.matrix(w, h), px, py);
+                let (rx, ry) = r.apply(px, py, w, h);
                 // Corners land inside the rotated page …
                 assert!(
                     (0.0..=rw).contains(&rx) && (0.0..=rh).contains(&ry),
@@ -120,6 +115,6 @@ mod tests {
     #[test]
     fn clockwise_moves_top_left_to_top_right() {
         let r = Rotation::default().turned(true);
-        assert_eq!(apply(r.matrix(600.0, 800.0), 0.0, 0.0), (800.0, 0.0));
+        assert_eq!(r.apply(0.0, 0.0, 600.0, 800.0), (800.0, 0.0));
     }
 }

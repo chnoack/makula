@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{cairo, glib};
 
-use crate::render::render_area;
+use crate::render::{device_scale, render_area};
 use crate::rotation::Rotation;
 
 /// The box a thumbnail is fitted into, in logical pixels.
@@ -138,7 +138,7 @@ impl Sidebar {
             let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
             if let (Some(index), Some((area, _))) = (item_index(item), item_widgets(item)) {
                 let mut bound = state.bound.borrow_mut();
-                if bound.get(&index).and_then(|w| w.upgrade()).as_ref() == Some(&area) {
+                if bound.get(&index).and_then(glib::WeakRef::upgrade).as_ref() == Some(&area) {
                     bound.remove(&index);
                 }
             }
@@ -210,7 +210,7 @@ impl Sidebar {
                 .bound
                 .borrow()
                 .get(&index)
-                .and_then(|w| w.upgrade());
+                .and_then(glib::WeakRef::upgrade);
             if let (Some(area), Some((pw, ph))) = (area, self.state.page_size(index)) {
                 let (w, h) = thumb_size(pw, ph, rotations[index as usize]);
                 area.set_content_width(w);
@@ -243,14 +243,6 @@ fn item_widgets(item: &gtk::ListItem) -> Option<(gtk::DrawingArea, gtk::Label)> 
     let area = cell.first_child()?.downcast::<gtk::DrawingArea>().ok()?;
     let label = cell.last_child()?.downcast::<gtk::Label>().ok()?;
     Some((area, label))
-}
-
-fn device_scale(widget: &impl IsA<gtk::Widget>) -> f64 {
-    widget
-        .native()
-        .and_then(|n| n.surface())
-        .map(|s| s.scale())
-        .unwrap_or_else(|| widget.scale_factor() as f64)
 }
 
 fn draw_thumb(
@@ -322,7 +314,12 @@ fn render_next(state: &State) {
         let Some(index) = state.pending.borrow_mut().pop_front() else {
             return;
         };
-        let Some(area) = state.bound.borrow().get(&index).and_then(|w| w.upgrade()) else {
+        let Some(area) = state
+            .bound
+            .borrow()
+            .get(&index)
+            .and_then(glib::WeakRef::upgrade)
+        else {
             continue; // scrolled away in the meantime
         };
         let Some(page) = state

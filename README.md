@@ -157,7 +157,14 @@ install -Dm644 data/io.github.makula.Makula.desktop ~/.local/share/applications/
 ```
 src/
 ├── main.rs       application entry point
-├── viewer.rs     window, page canvas, scrolling, zoom, mouse handling
+├── viewer/       one document window
+│   ├── mod.rs        widgets, actions, keyboard, which commands are enabled
+│   ├── document.rs   the open PDF and its unsaved rotations
+│   ├── navigation.rs page turns, scrolling, zoom, rotation
+│   ├── canvas.rs     mouse: text selection, context menu, scroll, pinch
+│   ├── draw.rs       page bitmap, selection and search highlights
+│   ├── find.rs       search bar and incremental search
+│   └── files.rs      open, password prompt, save, Save As, close prompt
 ├── commands.rs   the one table of commands, key bindings and help texts
 ├── layout.rs     zoom steps, page placement and coordinate conversion
 ├── rotation.rs   90° page rotation maths
@@ -165,7 +172,7 @@ src/
 ├── sidebar.rs    page thumbnail sidebar
 ├── selection.rs  selection model and text extraction (Poppler)
 ├── search.rs     text search and match navigation
-├── save.rs       writing changes back into the PDF (lopdf, incremental update)
+├── save.rs       writing PDFs: incremental updates, Save As, encryption (lopdf)
 ├── footer.rs     ratatui-style shortcut footer
 ├── dialogs.rs    help and about dialogs
 └── style.rs      stylesheet

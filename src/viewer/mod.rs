@@ -1,0 +1,656 @@
+//! The main window: header bar, page canvas and footer.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+
+use crate::commands::{self, COMMANDS, Command};
+use crate::dialogs;
+use crate::footer::Footer;
+use crate::layout::{self, PageLayout, Zoom};
+use crate::search::Search;
+use crate::selection::Selection;
+use crate::sidebar::Sidebar;
+
+mod canvas;
+mod document;
+mod draw;
+mod files;
+mod find;
+mod navigation;
+
+use canvas::{ClickTracker, Drag};
+use document::OpenDocument;
+use draw::Rendered;
+
+/// How far the arrow keys scroll a zoomed page, in logical pixels.
+const KEY_SCROLL_STEP: f64 = 64.0;
+
+/// Everything about the open document and the interaction with it.
+#[derive(Default)]
+struct State {
+    doc: Option<OpenDocument>,
+    selection: Selection,
+    drag: Option<Drag>,
+    clicks: ClickTracker,
+    last_scroll_us: i64,
+    scroll_acc: f64,
+    zoom: Zoom,
+    pan: (f64, f64),
+    pointer: Option<(f64, f64)>,
+    pinch_start: f64,
+    search: Option<Search>,
+    /// Bumped whenever a search starts or stops, to cancel stale workers.
+    search_generation: u64,
+}
+
+/// The window's widgets and state, shared by all signal handlers.
+struct Inner {
+    window: adw::ApplicationWindow,
+    title: adw::WindowTitle,
+    stack: gtk::Stack,
+    canvas: gtk::DrawingArea,
+    context_menu: gtk::PopoverMenu,
+    toasts: adw::ToastOverlay,
+    footer: Footer,
+    split: adw::OverlaySplitView,
+    sidebar: Sidebar,
+    search_bar: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
+    search_label: gtk::Label,
+    state: RefCell<State>,
+    rendered: RefCell<Option<Rendered>>,
+    rerender_scheduled: Cell<bool>,
+    /// Set once the user chose to close despite unsaved changes.
+    force_close: Cell<bool>,
+    /// A "save changes?" prompt is open.
+    prompting: Cell<bool>,
+    /// Render at the current scale on the next draw instead of showing a
+    /// scaled stale bitmap.
+    force_render: Cell<bool>,
+}
+
+/// One document window. Cheap to clone; signal handlers hold weak
+/// references, the window owns the last strong one.
+#[derive(Clone)]
+pub struct Viewer(Rc<Inner>);
+
+impl Viewer {
+    pub fn new(app: &adw::Application) -> Self {
+        let title = adw::WindowTitle::new(crate::APP_NAME, "");
+        let header = header_bar(&title);
+        let (search_bar, search_entry, search_label) = search_bar();
+
+        let canvas = gtk::DrawingArea::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .focusable(true)
+            .css_classes(["makula-canvas"])
+            .build();
+
+        let stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .build();
+        stack.add_named(&empty_page(), Some("empty"));
+        let sidebar = Sidebar::new();
+        let split = adw::OverlaySplitView::builder()
+            .sidebar(&sidebar.widget)
+            .content(&canvas)
+            .show_sidebar(false)
+            .min_sidebar_width(150.0)
+            .max_sidebar_width(190.0)
+            .sidebar_width_fraction(0.2)
+            .build();
+        stack.add_named(&split, Some("document"));
+        stack.set_visible_child_name("empty");
+
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&stack));
+
+        let footer = Footer::new();
+
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.add_top_bar(&search_bar);
+        toolbar.add_bottom_bar(&footer.widget);
+        toolbar.set_content(Some(&toasts));
+
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title(crate::APP_NAME)
+            .default_width(900)
+            .default_height(1080)
+            .width_request(360)
+            .height_request(320)
+            .content(&toolbar)
+            .build();
+
+        let context_menu = gtk::PopoverMenu::from_model(Some(&context_menu_model()));
+        context_menu.set_parent(&canvas);
+        context_menu.set_has_arrow(false);
+        context_menu.set_halign(gtk::Align::Start);
+
+        let viewer = Viewer(Rc::new(Inner {
+            window,
+            title,
+            stack,
+            canvas,
+            context_menu,
+            toasts,
+            footer,
+            split,
+            sidebar,
+            search_bar,
+            search_entry,
+            search_label,
+            state: RefCell::default(),
+            rendered: RefCell::default(),
+            rerender_scheduled: Cell::new(false),
+            force_render: Cell::new(false),
+            force_close: Cell::new(false),
+            prompting: Cell::new(false),
+        }));
+
+        let weak = viewer.weak();
+        viewer.0.sidebar.connect_page_selected(move |index| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.go_to(|_, _| index as i32, 0.0);
+            }
+        });
+
+        viewer.setup_search();
+        viewer.setup_actions();
+        viewer.setup_keyboard();
+        viewer.setup_canvas();
+        viewer.setup_drop();
+        viewer.setup_theme();
+        viewer.refresh();
+
+        let weak = viewer.weak();
+        viewer
+            .0
+            .window
+            .connect_close_request(move |_| match Self::upgrade(&weak) {
+                Some(viewer) => viewer.confirm_close(),
+                None => glib::Propagation::Proceed,
+            });
+
+        // Widgets only hold weak references to the viewer; this handler owns
+        // the strong one, so the state lives exactly as long as the window.
+        let keep_alive = viewer.clone();
+        viewer.0.window.connect_destroy(move |_| {
+            let _ = &keep_alive;
+        });
+        viewer
+    }
+
+    pub fn present(&self) {
+        self.0.window.present();
+    }
+
+    fn weak(&self) -> Weak<Inner> {
+        Rc::downgrade(&self.0)
+    }
+
+    fn upgrade(weak: &Weak<Inner>) -> Option<Viewer> {
+        weak.upgrade().map(Viewer)
+    }
+
+    fn setup_actions(&self) {
+        for info in COMMANDS {
+            let action = gio::SimpleAction::new(info.action, None);
+            let weak = self.weak();
+            let command = info.command;
+            action.connect_activate(move |_, _| {
+                if let Some(viewer) = Self::upgrade(&weak) {
+                    viewer.execute(command);
+                }
+            });
+            self.0.window.add_action(&action);
+        }
+    }
+
+    fn setup_keyboard(&self) {
+        let keys = gtk::EventControllerKey::new();
+        // Capture phase: our single-letter shortcuts win over focused buttons,
+        // but modal dialogs and popovers keep their own keyboard handling.
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = self.weak();
+        keys.connect_key_pressed(move |_, key, _code, state| {
+            let Some(viewer) = Self::upgrade(&weak) else {
+                return glib::Propagation::Proceed;
+            };
+            // Typing in the search field: let the field have the keys.
+            let in_search = GtkWindowExt::focus(&viewer.0.window)
+                .is_some_and(|w: gtk::Widget| w.is_ancestor(&viewer.0.search_bar));
+            if in_search
+                || viewer.0.window.visible_dialog().is_some()
+                || viewer.0.context_menu.is_visible()
+            {
+                return glib::Propagation::Proceed;
+            }
+            match commands::for_key(key, state) {
+                Some(command) => {
+                    let action = commands::info(command).action;
+                    // Disabled actions (e.g. "next" on the last page) are no-ops.
+                    let _ = WidgetExt::activate_action(
+                        &viewer.0.window,
+                        &format!("win.{action}"),
+                        None,
+                    );
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        self.0.window.add_controller(keys);
+    }
+
+    fn setup_drop(&self) {
+        let target = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
+        let weak = self.weak();
+        target.connect_drop(move |_, value, _, _| {
+            match (Self::upgrade(&weak), value.get::<gio::File>()) {
+                (Some(viewer), Ok(file)) => {
+                    viewer.open(&file);
+                    true
+                }
+                _ => false,
+            }
+        });
+        self.0.toasts.add_controller(target);
+    }
+
+    fn setup_theme(&self) {
+        let manager = adw::StyleManager::default();
+        let apply = {
+            let canvas = self.0.canvas.clone();
+            move |manager: &adw::StyleManager| {
+                if manager.is_dark() {
+                    canvas.add_css_class("dark");
+                } else {
+                    canvas.remove_css_class("dark");
+                }
+            }
+        };
+        apply(&manager);
+        manager.connect_dark_notify(apply);
+    }
+
+    fn execute(&self, command: Command) {
+        match command {
+            Command::NextPage => self.go_to(|current, _| current + 1, 0.0),
+            Command::PrevPage => self.go_to(|current, _| current - 1, 0.0),
+            Command::FirstPage => self.go_to(|_, _| 0, 0.0),
+            Command::LastPage => self.go_to(|_, n| n - 1, 0.0),
+            // With the thumbnails open, ↑ / ↓ move between pages like in Preview.
+            Command::ScrollDown if self.0.split.shows_sidebar() => {
+                self.go_to(|current, _| current + 1, 0.0)
+            }
+            Command::ScrollUp if self.0.split.shows_sidebar() => {
+                self.go_to(|current, _| current - 1, 0.0)
+            }
+            Command::ScrollDown => self.scroll_vertically(KEY_SCROLL_STEP),
+            Command::ScrollUp => self.scroll_vertically(-KEY_SCROLL_STEP),
+            Command::ToggleSidebar => self.show_sidebar(!self.0.split.shows_sidebar()),
+            Command::ScrollRight => self.scroll_horizontally(KEY_SCROLL_STEP),
+            Command::ScrollLeft => self.scroll_horizontally(-KEY_SCROLL_STEP),
+            Command::ZoomIn => self.zoom_step(true, None),
+            Command::ZoomOut => self.zoom_step(false, None),
+            Command::ZoomFit => self.zoom_to(Zoom::Fit, None, true),
+            Command::ZoomFitWidth => {
+                let fit_width = self.0.state.borrow().zoom == Zoom::FitWidth;
+                let zoom = if fit_width { Zoom::Fit } else { Zoom::FitWidth };
+                self.zoom_to(zoom, None, true);
+            }
+            Command::RotatePageRight => self.rotate(false, true),
+            Command::RotatePageLeft => self.rotate(false, false),
+            Command::RotateAllRight => self.rotate(true, true),
+            Command::RotateAllLeft => self.rotate(true, false),
+            Command::SelectPage => {
+                let page = self.current_page();
+                if let Some(page) = page {
+                    self.set_selection(Selection::Page(page));
+                }
+            }
+            Command::SelectDocument => self.set_selection(Selection::Document),
+            // Esc closes the thumbnails first, then clears the selection.
+            Command::ClearSelection if self.0.search_bar.is_search_mode() => {
+                self.close_search_bar()
+            }
+            Command::ClearSelection if self.0.split.shows_sidebar() => self.show_sidebar(false),
+            Command::ClearSelection => {
+                self.set_selection(Selection::None);
+                if self.0.state.borrow().search.is_some() {
+                    self.clear_search();
+                }
+            }
+            Command::Search => self.open_search_bar(),
+            Command::SearchNext => self.search_step(true),
+            Command::SearchPrev => self.search_step(false),
+            Command::Copy => self.copy(),
+            Command::Open => self.choose_file(),
+            Command::Save => {
+                self.save();
+            }
+            Command::SaveAs => self.save_as(),
+            Command::Help => dialogs::show_help(&self.0.window),
+            Command::About => dialogs::show_about(&self.0.window),
+            Command::Quit => {
+                // Close every window; each one asks about unsaved changes
+                // and the application exits when the last one is gone.
+                match self.0.window.application() {
+                    Some(app) => app.windows().iter().for_each(|w| w.close()),
+                    None => self.0.window.close(),
+                }
+            }
+        }
+    }
+
+    fn toast(&self, message: &str) {
+        let toast = adw::Toast::new(message);
+        toast.set_timeout(2);
+        self.0.toasts.add_toast(toast);
+    }
+
+    fn show_sidebar(&self, show: bool) {
+        self.0.split.set_show_sidebar(show);
+        self.refresh();
+    }
+
+    /// Sync the widgets with the state and redraw the page.
+    fn update_view(&self) {
+        self.refresh();
+        self.0.canvas.queue_draw();
+    }
+
+    /// Sync title, actions, footer and sidebar with the state.
+    fn refresh(&self) {
+        self.refresh_widgets();
+        let current = self.current_page();
+        if let Some(index) = current {
+            self.0.sidebar.select(index as u32);
+        }
+    }
+
+    fn refresh_widgets(&self) {
+        let state = self.0.state.borrow();
+        let scale = self.layout().map_or(1.0, |l| l.scale);
+        for info in COMMANDS {
+            if let Some(action) = self
+                .0
+                .window
+                .lookup_action(info.action)
+                .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+            {
+                action.set_enabled(self.can_execute(info.command, &state, scale));
+            }
+        }
+
+        let Some(doc) = state.doc.as_ref() else {
+            self.0.window.set_title(Some(crate::APP_NAME));
+            self.0.title.set_title(crate::APP_NAME);
+            self.0.title.set_subtitle("");
+            self.0.search_label.set_label("");
+            self.0.footer.set_status("");
+            return;
+        };
+
+        let title = if doc.is_edited() {
+            format!("{} — Edited", doc.name)
+        } else {
+            doc.name.clone()
+        };
+        self.0
+            .window
+            .set_title(Some(&format!("{title} — {}", crate::APP_NAME)));
+        self.0.title.set_title(&title);
+        let degrees = doc.rotation().degrees();
+        let rotated = if degrees == 0 {
+            String::new()
+        } else {
+            format!(" · {degrees}°")
+        };
+        self.0.title.set_subtitle(&format!(
+            "Page {} of {} · {}%{rotated}",
+            doc.page.index() + 1,
+            doc.n_pages,
+            (scale * 100.0).round()
+        ));
+
+        let search_status = state.search.as_ref().map(|s| {
+            let more = if s.is_done() { "" } else { "+" };
+            match (s.position(), s.total()) {
+                (_, 0) if s.is_done() => "No matches".to_owned(),
+                (_, 0) => "Searching…".to_owned(),
+                (Some(pos), total) => format!("{pos} of {total}{more}"),
+                (None, total) => format!("{total}{more} matches"),
+            }
+        });
+        self.0
+            .search_label
+            .set_label(search_status.as_deref().unwrap_or(""));
+        let status = match (search_status, &state.search) {
+            (Some(found), Some(search)) if state.selection.is_none() => {
+                format!("“{}”: {found}", search.query)
+            }
+            _ => state.selection.describe(doc.n_pages),
+        };
+        self.0.footer.set_status(&status);
+    }
+
+    /// Whether `command` can run now; drives the enabled state of its action
+    /// (and with it of buttons and menu entries). `scale` is the current zoom.
+    fn can_execute(&self, command: Command, state: &State, scale: f64) -> bool {
+        let Some(doc) = state.doc.as_ref() else {
+            return matches!(
+                command,
+                Command::Open | Command::Help | Command::About | Command::Quit
+            );
+        };
+        let index = doc.page.index();
+        let has_matches = state.search.as_ref().is_some_and(|s| s.total() > 0);
+        match command {
+            Command::PrevPage | Command::FirstPage => index > 0,
+            Command::NextPage | Command::LastPage => index + 1 < doc.n_pages,
+            Command::ZoomIn => scale < layout::MAX_SCALE,
+            Command::ZoomOut => scale > layout::MIN_SCALE,
+            Command::ZoomFit => state.zoom != Zoom::Fit,
+            Command::Copy => !state.selection.is_none(),
+            // Esc has something to close or clear.
+            Command::ClearSelection => {
+                !state.selection.is_none()
+                    || self.0.split.shows_sidebar()
+                    || self.0.search_bar.is_search_mode()
+                    || state.search.is_some()
+            }
+            Command::SearchNext | Command::SearchPrev => has_matches,
+            Command::ScrollDown
+            | Command::ScrollUp
+            | Command::ScrollLeft
+            | Command::ScrollRight
+            | Command::ToggleSidebar
+            | Command::ZoomFitWidth
+            | Command::RotatePageRight
+            | Command::RotatePageLeft
+            | Command::RotateAllRight
+            | Command::RotateAllLeft
+            | Command::Search
+            | Command::SelectPage
+            | Command::SelectDocument
+            | Command::Open
+            | Command::Save
+            | Command::SaveAs
+            | Command::Help
+            | Command::About
+            | Command::Quit => true,
+        }
+    }
+
+    fn layout(&self) -> Option<PageLayout> {
+        let state = self.0.state.borrow();
+        let (w, h) = state.doc.as_ref()?.display_size();
+        Some(PageLayout::place(
+            self.0.canvas.width() as f64,
+            self.0.canvas.height() as f64,
+            w,
+            h,
+            state.zoom,
+            state.pan,
+        ))
+    }
+}
+
+/// A button running `command`, with `label` and the command's first
+/// shortcut as tooltip.
+fn command_button(icon: &str, command: Command, label: &str) -> gtk::Button {
+    let info = commands::info(command);
+    let tooltip = match info.keys.first() {
+        Some(key) => format!("{label} ({key})"),
+        None => label.to_owned(),
+    };
+    gtk::Button::builder()
+        .icon_name(icon)
+        .action_name(format!("win.{}", info.action))
+        .tooltip_text(tooltip)
+        .build()
+}
+
+/// Buttons joined into one group, as in GNOME header bars.
+fn linked(buttons: &[gtk::Button]) -> gtk::Box {
+    let group = gtk::Box::builder().css_classes(["linked"]).build();
+    for button in buttons {
+        group.append(button);
+    }
+    group
+}
+
+/// The header bar: thumbnails, open and save on the left; rotation, zoom and
+/// page turns on the right.
+fn header_bar(title: &adw::WindowTitle) -> adw::HeaderBar {
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(title));
+
+    header.pack_start(&command_button(
+        "sidebar-show-symbolic",
+        Command::ToggleSidebar,
+        "Page Thumbnails",
+    ));
+    header.pack_start(&command_button(
+        "document-open-symbolic",
+        Command::Open,
+        "Open…",
+    ));
+    header.pack_start(&command_button(
+        "document-save-symbolic",
+        Command::Save,
+        "Save Changes",
+    ));
+    // pack_end adds from the right: page turns, zoom, rotation.
+    header.pack_end(&linked(&[
+        command_button("go-previous-symbolic", Command::PrevPage, "Previous Page"),
+        command_button("go-next-symbolic", Command::NextPage, "Next Page"),
+    ]));
+    header.pack_end(&linked(&[
+        command_button("zoom-out-symbolic", Command::ZoomOut, "Zoom Out"),
+        command_button("zoom-in-symbolic", Command::ZoomIn, "Zoom In"),
+    ]));
+    header.pack_end(&linked(&[
+        command_button(
+            "object-rotate-left-symbolic",
+            Command::RotatePageLeft,
+            "Rotate Page Left",
+        ),
+        command_button(
+            "object-rotate-right-symbolic",
+            Command::RotatePageRight,
+            "Rotate Page Right",
+        ),
+    ]));
+    header
+}
+
+/// Shown while no document is open.
+fn empty_page() -> adw::StatusPage {
+    let open_cta = gtk::Button::builder()
+        .label("Open Document…")
+        .action_name("win.open")
+        .halign(gtk::Align::Center)
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    adw::StatusPage::builder()
+        .icon_name("x-office-document-symbolic")
+        .title("No Document")
+        .description("Press <b>o</b> to open a PDF, or drop one here.")
+        .child(&open_cta)
+        .build()
+}
+
+/// The search bar below the header, with its entry and the match count label.
+fn search_bar() -> (gtk::SearchBar, gtk::SearchEntry, gtk::Label) {
+    let search_entry = gtk::SearchEntry::builder()
+        .placeholder_text("Search")
+        .hexpand(true)
+        .build();
+    let search_label = gtk::Label::builder()
+        .css_classes(["dim-label", "numeric"])
+        .build();
+    let search_nav = linked(&[
+        command_button("go-up-symbolic", Command::SearchPrev, "Previous Match"),
+        command_button("go-down-symbolic", Command::SearchNext, "Next Match"),
+    ]);
+    let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    search_row.append(&search_entry);
+    search_row.append(&search_label);
+    search_row.append(&search_nav);
+    let search_bar = gtk::SearchBar::builder()
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(560)
+                .child(&search_row)
+                .build(),
+        )
+        .show_close_button(true)
+        .build();
+    search_bar.connect_entry(&search_entry);
+    (search_bar, search_entry, search_label)
+}
+
+/// The page's right-click menu.
+fn context_menu_model() -> gio::Menu {
+    let sections: [&[(&str, Command)]; 5] = [
+        &[("Copy", Command::Copy)],
+        &[
+            ("Select Page", Command::SelectPage),
+            ("Select All", Command::SelectDocument),
+        ],
+        &[
+            ("Zoom In", Command::ZoomIn),
+            ("Zoom Out", Command::ZoomOut),
+            ("Zoom to Fit", Command::ZoomFit),
+            ("Zoom to Width", Command::ZoomFitWidth),
+        ],
+        &[
+            ("Rotate Page Left", Command::RotatePageLeft),
+            ("Rotate Page Right", Command::RotatePageRight),
+            ("Rotate All Pages Left", Command::RotateAllLeft),
+            ("Rotate All Pages Right", Command::RotateAllRight),
+        ],
+        &[
+            ("Save Changes", Command::Save),
+            ("Save As…", Command::SaveAs),
+        ],
+    ];
+    let menu = gio::Menu::new();
+    for entries in sections {
+        let section = gio::Menu::new();
+        for &(label, command) in entries {
+            let action = format!("win.{}", commands::info(command).action);
+            section.append(Some(label), Some(&action));
+        }
+        menu.append_section(None, &section);
+    }
+    menu
+}

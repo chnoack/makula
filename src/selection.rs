@@ -2,6 +2,10 @@
 
 use poppler::{Document, Page, Rectangle, SelectionStyle};
 
+/// Poppler returns the highlight region as integer rectangles; asking at this
+/// multiple of the screen resolution makes them line up with the glyphs.
+const OVERSAMPLE: f64 = 4.0;
+
 /// What the user currently has selected.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Selection {
@@ -93,9 +97,6 @@ impl Selection {
         let Some((mut r, style)) = self.region_on(page) else {
             return Vec::new();
         };
-        // Ask poppler for the region at a higher resolution than the screen so
-        // the integer rectangles it returns line up with the glyphs.
-        const OVERSAMPLE: f64 = 4.0;
         let Some(region) = page.selected_region(scale * OVERSAMPLE, style, &mut r) else {
             return Vec::new();
         };

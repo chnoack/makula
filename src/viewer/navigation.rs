@@ -1,0 +1,211 @@
+//! Page turns, scrolling, zoom and rotation.
+
+use adw::prelude::*;
+use gtk::{gdk, glib};
+
+use super::Viewer;
+use crate::layout::{self, Zoom};
+
+/// Minimum time between two page turns caused by scrolling.
+const SCROLL_COOLDOWN_US: i64 = 250_000;
+/// Logical pixels per scroll-wheel notch when panning.
+const WHEEL_SCROLL_STEP: f64 = 60.0;
+/// Pan value meaning "as far as possible" (clamped by the layout).
+const PAN_END: f64 = 1e9;
+
+impl Viewer {
+    pub(super) fn current_page(&self) -> Option<i32> {
+        self.0.state.borrow().doc.as_ref().map(|d| d.page.index())
+    }
+
+    /// Turn to the page `target(current, n_pages)`, scrolled vertically to
+    /// `pan_y` (0 = top, `PAN_END` = bottom).
+    pub(super) fn go_to(&self, target: impl FnOnce(i32, i32) -> i32, pan_y: f64) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            let Some(doc) = state.doc.as_mut() else {
+                return;
+            };
+            let current = doc.page.index();
+            let index = target(current, doc.n_pages).clamp(0, doc.n_pages - 1);
+            if index == current {
+                return;
+            }
+            let Some(page) = doc.document.page(index) else {
+                return;
+            };
+            doc.page = page;
+            state.drag = None;
+            state.pan.1 = pan_y;
+        }
+        self.update_view();
+    }
+
+    /// Scroll by `(dx, dy)` logical pixels. Returns whether anything moved.
+    fn pan_by(&self, dx: f64, dy: f64) -> bool {
+        let Some(layout) = self.layout() else {
+            return false;
+        };
+        // Rounded like the layout rounds it, so "nothing moved" is exact.
+        let pan = (
+            (layout.pan_x + dx).clamp(0.0, layout.max_pan_x).round(),
+            (layout.pan_y + dy).clamp(0.0, layout.max_pan_y).round(),
+        );
+        if pan == (layout.pan_x, layout.pan_y) {
+            return false;
+        }
+        self.0.state.borrow_mut().pan = pan;
+        self.0.canvas.queue_draw();
+        true
+    }
+
+    /// Arrow keys: scroll a zoomed page, turning the page at its ends.
+    pub(super) fn scroll_vertically(&self, dy: f64) {
+        let Some(layout) = self.layout() else { return };
+        if layout.max_pan_y > 0.0 && self.pan_by(0.0, dy) {
+            return;
+        }
+        if dy > 0.0 {
+            self.go_to(|current, _| current + 1, 0.0);
+        } else {
+            let pan_y = if layout.max_pan_y > 0.0 { PAN_END } else { 0.0 };
+            self.go_to(|current, _| current - 1, pan_y);
+        }
+    }
+
+    pub(super) fn scroll_horizontally(&self, dx: f64) {
+        let Some(layout) = self.layout() else { return };
+        if layout.max_pan_x > 0.0 {
+            self.pan_by(dx, 0.0);
+        } else if dx > 0.0 {
+            self.go_to(|current, _| current + 1, 0.0);
+        } else {
+            self.go_to(|current, _| current - 1, 0.0);
+        }
+    }
+
+    /// Change the zoom, keeping the page point under `anchor` (default: the
+    /// canvas centre) in place. `crisp` renders at the new scale right away
+    /// instead of after a short delay (used for single steps, not gestures).
+    pub(super) fn zoom_to(&self, zoom: Zoom, anchor: Option<(f64, f64)>, crisp: bool) {
+        let Some(layout) = self.layout() else { return };
+        let zoom = match zoom {
+            Zoom::Fit => Zoom::Fit,
+            Zoom::FitWidth => Zoom::FitWidth,
+            Zoom::Scale(scale) => Zoom::Scale(layout::clamp_scale(scale)),
+        };
+        let (ax, ay) = anchor.unwrap_or((
+            self.0.canvas.width() as f64 / 2.0,
+            self.0.canvas.height() as f64 / 2.0,
+        ));
+        {
+            let mut state = self.0.state.borrow_mut();
+            if state.zoom == zoom {
+                return;
+            }
+            state.pan = match zoom {
+                // Fitted views start at the top of the page.
+                Zoom::Fit | Zoom::FitWidth => (0.0, 0.0),
+                Zoom::Scale(scale) => layout.pan_for_zoom(ax, ay, scale),
+            };
+            state.zoom = zoom;
+        }
+        self.0.force_render.set(crisp);
+        self.update_view();
+    }
+
+    /// Rotate the current page (or every page) by 90°.
+    pub(super) fn rotate(&self, all_pages: bool, clockwise: bool) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            let Some(doc) = state.doc.as_mut() else {
+                return;
+            };
+            let current = doc.page.index() as usize;
+            for (index, rotation) in doc.rotations.iter_mut().enumerate() {
+                if all_pages || index == current {
+                    *rotation = rotation.turned(clockwise);
+                }
+            }
+            state.pan = (0.0, 0.0);
+        }
+        if let Some(doc) = self.0.state.borrow().doc.as_ref() {
+            self.0.sidebar.set_rotations(&doc.rotations);
+        }
+        self.0.force_render.set(true);
+        self.update_view();
+    }
+
+    pub(super) fn zoom_step(&self, zoom_in: bool, anchor: Option<(f64, f64)>) {
+        if let Some(layout) = self.layout() {
+            let scale = layout::step(layout.scale, zoom_in);
+            self.zoom_to(Zoom::Scale(scale), anchor, true);
+        }
+    }
+
+    pub(super) fn on_scroll(
+        &self,
+        controller: &gtk::EventControllerScroll,
+        dx: f64,
+        dy: f64,
+    ) -> glib::Propagation {
+        let Some(layout) = self.layout() else {
+            return glib::Propagation::Proceed;
+        };
+        let wheel = controller.unit() == gdk::ScrollUnit::Wheel;
+        let modifiers = controller.current_event_state();
+
+        if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+            let factor = if wheel {
+                1.1_f64.powf(-dy)
+            } else {
+                (1.0 - dy * 0.01).max(0.1)
+            };
+            let anchor = self.0.state.borrow().pointer;
+            self.zoom_to(Zoom::Scale(layout.scale * factor), anchor, wheel);
+            return glib::Propagation::Stop;
+        }
+
+        let (dx, dy) = if wheel && modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+            (dy, dx)
+        } else {
+            (dx, dy)
+        };
+        let zoomed = layout.max_pan_x > 0.0 || layout.max_pan_y > 0.0;
+        if zoomed {
+            let step = if wheel { WHEEL_SCROLL_STEP } else { 1.0 };
+            // A touchpad stops at the page edge; a wheel keeps going and
+            // turns the page, like in a single-page reader.
+            if self.pan_by(dx * step, dy * step) || !wheel {
+                return glib::Propagation::Stop;
+            }
+        }
+
+        // Page turns, with an accumulator so touchpads need a real swipe.
+        let now = glib::monotonic_time();
+        let turn = {
+            let mut state = self.0.state.borrow_mut();
+            state.scroll_acc += if wheel { dy } else { dy / 40.0 };
+            if now - state.last_scroll_us < SCROLL_COOLDOWN_US {
+                state.scroll_acc = 0.0;
+                0
+            } else if state.scroll_acc.abs() >= 1.0 {
+                let turn = state.scroll_acc.signum() as i32;
+                state.scroll_acc = 0.0;
+                state.last_scroll_us = now;
+                turn
+            } else {
+                0
+            }
+        };
+        match turn {
+            1 => self.go_to(|current, _| current + 1, 0.0),
+            -1 => {
+                let pan_y = if layout.max_pan_y > 0.0 { PAN_END } else { 0.0 };
+                self.go_to(|current, _| current - 1, pan_y)
+            }
+            _ => {}
+        }
+        glib::Propagation::Stop
+    }
+}

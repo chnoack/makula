@@ -1,6 +1,7 @@
 //! Page rendering with poppler.
 
 use gtk::cairo;
+use gtk::prelude::*;
 
 use crate::rotation::Rotation;
 
@@ -20,13 +21,21 @@ pub fn render_area(
         let cr = cairo::Context::new(&surface)?;
         cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.paint()?;
-        cr.translate(-x as f64, -y as f64);
+        cr.translate(-f64::from(x), -f64::from(y));
         cr.scale(scale, scale);
         let (w, h) = page.size();
-        let (xx, yx, xy, yy, x0, y0) = rotation.matrix(w, h);
-        cr.transform(cairo::Matrix::new(xx, yx, xy, yy, x0, y0));
+        cr.transform(rotation.matrix(w, h));
         page.render(&cr);
     }
     surface.flush();
     Ok(surface)
+}
+
+/// Device pixels per logical pixel of the monitor `widget` is shown on
+/// (fractional with fractional scaling).
+pub fn device_scale(widget: &impl IsA<gtk::Widget>) -> f64 {
+    widget
+        .native()
+        .and_then(|n| n.surface())
+        .map_or_else(|| f64::from(widget.scale_factor()), |s| s.scale())
 }
