@@ -1,14 +1,23 @@
-//! Writing changes back into the PDF file.
+//! Writing changes back into the PDF file, or into a new one (Save As).
 //!
-//! Changes are appended as an *incremental update*: the original bytes are
-//! kept as they are and only the modified page objects are added at the end.
-//! The result is written to a temporary file next to the original, which then
-//! atomically replaces it, so a failed save never leaves a broken PDF behind.
+//! Changes are appended as an *incremental update* where possible: the
+//! original bytes are kept as they are and only the modified page objects are
+//! added at the end. Save As with a change of encryption rewrites the whole
+//! file instead. Either way the result is written to a temporary file next to
+//! the target, which then atomically replaces it, so a failed save never
+//! leaves a broken PDF behind.
 
-use std::fs;
+use std::collections::BTreeMap;
+use std::fs::{self, Permissions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use lopdf::{Document, IncrementalDocument, LoadOptions, Object, ObjectId};
+use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+use lopdf::{
+    Document, EncryptionState, EncryptionVersion, IncrementalDocument, LoadOptions, Object,
+    ObjectId,
+};
 
 /// The PDF's own `/Rotate` of a page, following inheritance from the page tree.
 fn inherited_rotation(doc: &Document, page: ObjectId) -> i64 {
@@ -52,26 +61,100 @@ pub fn save_rotations(
     rotations: &[(usize, u16)],
     password: Option<&str>,
 ) -> Result<(), String> {
-    // Write through symlinks instead of replacing them.
-    let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
-    let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
-    if metadata.permissions().readonly() {
-        return Err("The file is read-only".into());
-    }
-
+    let (path, permissions) = writable_target(path)?;
+    let permissions = permissions.ok_or("The file no longer exists")?;
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-    // An empty password also opens files that only have an owner password.
-    let options = LoadOptions::with_password(password.unwrap_or(""));
-    let previous = Document::load_mem_with_options(&bytes, options).map_err(|e| e.to_string())?;
-    let mut doc = IncrementalDocument::create_from(bytes, previous);
-    let pages = doc.get_prev_documents().get_pages();
+    let previous = load(&bytes, password)?;
+    let bytes = incremental(bytes, previous, rotations)?;
+    write_atomically(&path, &bytes, Some(permissions))
+}
 
-    for &(index, degrees) in rotations.iter().filter(|(_, d)| *d % 360 != 0) {
-        let &id = pages
-            .get(&(index as u32 + 1))
-            .ok_or_else(|| format!("Page {} not found", index + 1))?;
-        let current = inherited_rotation(doc.get_prev_documents(), id);
-        let rotate = (current + degrees as i64).rem_euclid(360);
+/// Save the PDF at `source` with its unsaved `rotations` as `target`.
+///
+/// `password` opens `source` if it is encrypted. With `encrypt` the new file
+/// is encrypted with AES-256 and needs that password to be opened; without,
+/// it is not encrypted. An existing `target` is replaced (keeping its
+/// permissions); `target` may also be `source` itself.
+pub fn save_as(
+    source: &Path,
+    password: Option<&str>,
+    rotations: &[(usize, u16)],
+    target: &Path,
+    encrypt: Option<&str>,
+) -> Result<(), String> {
+    if encrypt.is_some_and(str::is_empty) {
+        return Err("The password must not be empty".into());
+    }
+    let (target, permissions) = writable_target(target)?;
+    let bytes = fs::read(source).map_err(|e| e.to_string())?;
+    let document = load(&bytes, password)?;
+
+    let bytes = if encrypt.is_none() && !document.was_encrypted() {
+        // Plain to plain: keep the original bytes, as Save does.
+        if rotations.iter().all(|(_, d)| d % 360 == 0) {
+            bytes
+        } else {
+            incremental(bytes, document, rotations)?
+        }
+    } else {
+        rewrite(document, rotations, encrypt)?
+    };
+    write_atomically(&target, &bytes, permissions)
+}
+
+/// Resolve symlinks of an existing `path` and refuse read-only files.
+/// Returns the path to write and the permissions to keep, if it exists.
+fn writable_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), String> {
+    match fs::canonicalize(path) {
+        Ok(path) => {
+            let permissions = fs::metadata(&path)
+                .map_err(|e| e.to_string())?
+                .permissions();
+            if permissions.readonly() {
+                return Err("The file is read-only".into());
+            }
+            Ok((path, Some(permissions)))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((path.to_owned(), None)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Parse (and decrypt) a PDF. An empty password also opens files that only
+/// have an owner password.
+fn load(bytes: &[u8], password: Option<&str>) -> Result<Document, String> {
+    let options = LoadOptions::with_password(password.unwrap_or(""));
+    Document::load_mem_with_options(bytes, options).map_err(|e| e.to_string())
+}
+
+/// Pages to rotate as `(page object, new /Rotate)`.
+fn new_rotations(
+    doc: &Document,
+    rotations: &[(usize, u16)],
+) -> Result<Vec<(ObjectId, i64)>, String> {
+    let pages = doc.get_pages();
+    rotations
+        .iter()
+        .filter(|(_, d)| d % 360 != 0)
+        .map(|&(index, degrees)| {
+            let &id = pages
+                .get(&(index as u32 + 1))
+                .ok_or_else(|| format!("Page {} not found", index + 1))?;
+            let rotate = (inherited_rotation(doc, id) + degrees as i64).rem_euclid(360);
+            Ok((id, rotate))
+        })
+        .collect()
+}
+
+/// Append the rotations to `bytes` as an incremental update.
+fn incremental(
+    bytes: Vec<u8>,
+    previous: Document,
+    rotations: &[(usize, u16)],
+) -> Result<Vec<u8>, String> {
+    let changes = new_rotations(&previous, rotations)?;
+    let mut doc = IncrementalDocument::create_from(bytes, previous);
+    for (id, rotate) in changes {
         doc.opt_clone_object_to_new_document(id)
             .map_err(|e| e.to_string())?;
         doc.new_document
@@ -80,14 +163,88 @@ pub fn save_rotations(
             .map_err(|e| e.to_string())?
             .set("Rotate", Object::Integer(rotate));
     }
+    let mut out = Vec::new();
+    doc.save_to(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
 
-    let temp = temp_path(&path);
-    let result = doc
-        .save(&temp)
-        .map_err(|e| e.to_string())
-        .and_then(|file| file.sync_all().map_err(|e| e.to_string()))
-        .and_then(|_| fs::set_permissions(&temp, metadata.permissions()).map_err(|e| e.to_string()))
-        .and_then(|_| fs::rename(&temp, &path).map_err(|e| e.to_string()));
+/// Write the whole (decrypted) document anew, optionally encrypted.
+fn rewrite(
+    mut doc: Document,
+    rotations: &[(usize, u16)],
+    encrypt: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    for (id, rotate) in new_rotations(&doc, rotations)? {
+        doc.get_object_mut(id)
+            .and_then(Object::as_dict_mut)
+            .map_err(|e| e.to_string())?
+            .set("Rotate", Object::Integer(rotate));
+    }
+    if let Some(password) = encrypt {
+        // Encrypted files must have a file identifier.
+        if doc.trailer.get(b"ID").is_err() {
+            let id = random::<16>()?.to_vec();
+            doc.trailer.set(
+                "ID",
+                Object::Array(vec![
+                    Object::String(id.clone(), lopdf::StringFormat::Hexadecimal),
+                    Object::String(id, lopdf::StringFormat::Hexadecimal),
+                ]),
+            );
+        }
+        let state = aes256(password)?;
+        doc.encrypt(&state).map_err(|e| e.to_string())?;
+    }
+    let mut out = Vec::new();
+    doc.save_to(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// AES-256 (PDF 2.0, also read by every current viewer) with a random file
+/// key. The password opens the file with all permissions.
+fn aes256(password: &str) -> Result<EncryptionState, String> {
+    let key = random::<32>()?;
+    let filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
+    EncryptionState::try_from(EncryptionVersion::V5 {
+        encrypt_metadata: true,
+        crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), filter)]),
+        file_encryption_key: &key,
+        stream_filter: b"StdCF".to_vec(),
+        string_filter: b"StdCF".to_vec(),
+        owner_password: password,
+        user_password: password,
+        permissions: lopdf::Permissions::all(),
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut bytes = [0u8; N];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("No random numbers for the key: {e}"))?;
+    Ok(bytes)
+}
+
+/// Write `bytes` to a temporary file next to `path`, then rename it over
+/// `path`.
+fn write_atomically(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<Permissions>,
+) -> Result<(), String> {
+    let temp = temp_path(path);
+    let result = fs::File::create(&temp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|_| match permissions {
+            Some(permissions) => fs::set_permissions(&temp, permissions),
+            None => Ok(()),
+        })
+        .and_then(|_| fs::rename(&temp, path))
+        .map_err(|e| e.to_string());
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -240,6 +397,87 @@ mod tests {
         assert_eq!(doc.page(1).unwrap().size(), (400.0, 300.0));
         fs::remove_file(&path).unwrap();
         fs::remove_file(&plain).unwrap();
+    }
+
+    #[test]
+    fn save_as_copies_and_rotates_without_touching_the_source() {
+        let source = sample("as-source");
+        let target = source.with_extension("copy.pdf");
+        let original = fs::read(&source).unwrap();
+
+        save_as(&source, None, &[], &target, None).unwrap();
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            original,
+            "plain copy is byte-identical"
+        );
+
+        save_as(&source, None, &[(2, 90)], &target, None).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert!(
+            fs::read(&target).unwrap().starts_with(&original),
+            "incremental"
+        );
+        assert_eq!(rotations(&target), vec![0, 0, 90]);
+        fs::remove_file(&target).unwrap();
+        fs::remove_file(&source).unwrap();
+    }
+
+    #[test]
+    fn save_as_encrypts_and_decrypts() {
+        let source = sample("as-encrypt");
+        let locked = source.with_extension("locked.pdf");
+        let open = source.with_extension("open.pdf");
+
+        assert!(save_as(&source, None, &[], &locked, Some("")).is_err());
+        assert!(!locked.exists());
+
+        save_as(&source, None, &[(0, 270)], &locked, Some("pässwörd")).unwrap();
+        assert!(poppler_open(&locked, None).is_err(), "must need a password");
+        assert!(poppler_open(&locked, Some("wrong")).is_err());
+        let doc = poppler_open(&locked, Some("pässwörd")).unwrap();
+        assert_eq!(doc.page(0).unwrap().size(), (400.0, 300.0));
+        assert!(doc.page(2).unwrap().text().unwrap().contains("three"));
+        if let Ok(out) = std::process::Command::new("qpdf")
+            .args(["--password=pässwörd", "--check"])
+            .arg(&locked)
+            .output()
+        {
+            // Exit code 3 would mean warnings, e.g. a missing /ID.
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let info = String::from_utf8_lossy(&out.stdout);
+            assert!(info.contains("AESv3") || info.contains("R = 6"), "{info}");
+        }
+
+        // An encrypted source saved without encryption opens freely.
+        save_as(&locked, Some("pässwörd"), &[(1, 90)], &open, None).unwrap();
+        let doc = poppler_open(&open, None).unwrap();
+        assert_eq!(doc.page(0).unwrap().size(), (400.0, 300.0));
+        assert_eq!(doc.page(1).unwrap().size(), (400.0, 300.0));
+        assert!(doc.page(1).unwrap().text().unwrap().contains("two"));
+
+        // Wrong source password: nothing is written.
+        let other = source.with_extension("other.pdf");
+        assert!(save_as(&locked, Some("nope"), &[], &other, None).is_err());
+        assert!(!other.exists());
+
+        for path in [&source, &locked, &open] {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn save_as_can_replace_the_source_itself() {
+        let source = sample("as-self");
+        save_as(&source, None, &[(0, 90)], &source, Some("x")).unwrap();
+        assert!(poppler_open(&source, None).is_err());
+        assert_eq!(poppler_open(&source, Some("x")).unwrap().n_pages(), 3);
+        fs::remove_file(&source).unwrap();
     }
 
     #[test]

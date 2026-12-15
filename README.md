@@ -70,6 +70,7 @@ Built with GTK 4, libadwaita and Poppler.
 | `Esc`                     | Close the search field, then the thumbnails; then clear the selection and search highlights |
 | `o`                       | Open a document (also `Ctrl+O`)                              |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
+| `S`                       | Save As: new name / folder, optional password (also `Ctrl+Shift+S`) |
 | `?`                       | Navigation and shortcut help                                 |
 | `i`                       | Application information                                      |
 | `q`                       | Quit, asking to save unsaved changes (also `Ctrl+Q`)         |
@@ -85,7 +86,7 @@ Built with GTK 4, libadwaita and Poppler.
 | Shift + wheel            | Pan sideways when zoomed in                              |
 | Ctrl + scroll, pinch     | Zoom around the pointer                                  |
 | Click a thumbnail        | Go to that page                                          |
-| Right-click on the page  | Copy, select page / all, zoom (incl. fit page / width), rotate page / all pages, save |
+| Right-click on the page  | Copy, select page / all, zoom (incl. fit page / width), rotate page / all pages, save, save as |
 | Header buttons           | Left: thumbnails, open, save. Right: rotate left / right, zoom out / in, previous / next page |
 | Footer entries           | Run the listed command                                   |
 | Drop a PDF on the window | Open it                                                  |
@@ -112,6 +113,14 @@ are refused. After saving, the document is reloaded at the same page.
 Encrypted PDFs stay encrypted: the appended update is encrypted with the
 file's existing key, so the password needed to open it does not change. The
 password is kept in memory only while the document is open.
+
+**Save As** (`S`) asks for a file name and folder and offers to encrypt the
+PDF with a password (AES-256, entered twice). For an encrypted document the
+switch is on and its current password is filled in. Afterwards the window
+shows the new file; the original stays as it was. Replacing another existing
+file asks first. Without encryption and from an unencrypted source, the copy
+keeps the original bytes plus an incremental update, like Save; otherwise
+the PDF is written anew (decrypted, or encrypted with the new password).
 
 ## Limitations
 

@@ -33,6 +33,7 @@ pub enum Command {
     ClearSelection,
     Open,
     Save,
+    SaveAs,
     Help,
     About,
     Quit,
@@ -295,6 +296,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: Some(("s", "Save")),
     },
     CommandInfo {
+        command: Command::SaveAs,
+        action: "save-as",
+        group: Group::Application,
+        description: "Save under a new name, optionally encrypted with a password",
+        keys: &["S", "Ctrl+Shift+S"],
+        footer: None,
+    },
+    CommandInfo {
         command: Command::Help,
         action: "help",
         group: Group::Application,
@@ -345,6 +354,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
             Key::a => Some(SelectDocument),
             Key::c => Some(Copy),
             Key::o => Some(Open),
+            Key::s if shift => Some(SaveAs),
             Key::s => Some(Save),
             Key::q => Some(Quit),
             Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
@@ -383,6 +393,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Escape => Some(ClearSelection),
         Key::o => Some(Open),
         Key::s => Some(Save),
+        Key::S => Some(SaveAs),
         Key::question => Some(Help),
         Key::i => Some(About),
         Key::q => Some(Quit),
@@ -432,6 +443,12 @@ mod tests {
         assert_eq!(for_key(Key::KP_Add, none), Some(Command::ZoomIn));
         assert_eq!(for_key(Key::KP_Subtract, none), Some(Command::ZoomOut));
         assert_eq!(for_key(Key::_0, none), Some(Command::ZoomFit));
+        assert_eq!(for_key(Key::S, M::SHIFT_MASK), Some(Command::SaveAs));
+        assert_eq!(
+            for_key(Key::S, M::SHIFT_MASK | M::CONTROL_MASK),
+            Some(Command::SaveAs)
+        );
+        assert_eq!(for_key(Key::s, M::CONTROL_MASK), Some(Command::Save));
         assert_eq!(for_key(Key::F, M::SHIFT_MASK), Some(Command::ZoomFitWidth));
         assert_eq!(for_key(Key::f, none), None);
         assert_eq!(for_key(Key::minus, M::CONTROL_MASK), Some(Command::ZoomOut));
@@ -489,6 +506,7 @@ mod tests {
             Command::ClearSelection,
             Command::Open,
             Command::Save,
+            Command::SaveAs,
             Command::Help,
             Command::About,
             Command::Quit,
