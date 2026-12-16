@@ -8,6 +8,25 @@
 //!
 //! Poppler objects never cross threads: requests are plain values, and the
 //! results come back as plain pixel buffers and rectangles.
+//!
+//! # Threading and channel model
+//!
+//! `Worker::spawn` starts one OS thread that owns a `Vec<Option<Document>>`
+//! (its own index 0 and one entry per imported file, in the order `open` is
+//! called) and loops over an `mpsc::Receiver<Job>`. `Worker` itself is just a
+//! cheap-to-clone `Sender<Job>` handle: `document.rs` keeps two clones per
+//! open document (`view` for the on-screen page, `background` for thumbnails
+//! and search), both feeding the same thread. The thread exits on its own
+//! once every `Worker` handle (and so the sender) is dropped and its current
+//! job is finished — there is no explicit shutdown.
+//!
+//! Each request (`render`, `find`) sends a `Job` down that channel together
+//! with a fresh one-shot reply channel, and returns a `Pending` wrapping the
+//! receiving end immediately; the caller polls it later instead of blocking.
+//! If the worker thread is gone, sending the job is a silent no-op and the
+//! `Pending` simply resolves to `Poll::Failed` once polled. `document.rs`
+//! and `sidebar.rs` are the callers: the former drives the on-screen page
+//! from `viewer/draw.rs`, the latter drives thumbnails from idle callbacks.
 
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -34,6 +53,10 @@ pub struct RenderRequest {
 }
 
 /// Rendered pixels (cairo ARGB32), ready to become an image surface.
+///
+/// Plain bytes rather than a `cairo::ImageSurface`, because a surface
+/// borrows thread-unsafe cairo/poppler internals and cannot be sent across
+/// the channel back to the UI thread.
 pub struct Bitmap {
     width: i32,
     height: i32,
@@ -42,6 +65,7 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    /// Rebuild the surface on the receiving (UI) thread.
     pub fn into_surface(self) -> Option<cairo::ImageSurface> {
         cairo::ImageSurface::create_for_data(
             self.data,
@@ -54,6 +78,8 @@ impl Bitmap {
     }
 }
 
+/// One unit of work sent down the channel to the worker thread, paired with
+/// a one-shot reply sender where that makes sense.
 enum Job {
     /// Open the next file: imported files are numbered from 1 in the order
     /// they are opened.
@@ -71,6 +97,10 @@ enum Job {
 
 /// Handle to a worker thread for one document and its imported files. Cheap to clone; the thread
 /// ends when the last handle is dropped and its current job is finished.
+///
+/// Sending a job never blocks and never fails loudly: if the thread panicked
+/// or already exited, the send is dropped and the matching `Pending` later
+/// reports `Poll::Failed` instead of hanging.
 #[derive(Clone)]
 pub struct Worker {
     jobs: mpsc::Sender<Job>,
@@ -127,12 +157,16 @@ impl Worker {
         let _ = self.jobs.send(Job::Open { bytes, password });
     }
 
+    /// Render `request` in the background; `None` once ready if the page or
+    /// file does not exist, or rendering failed.
     pub fn render(&self, request: RenderRequest) -> Pending<Option<Bitmap>> {
         let (reply, result) = mpsc::channel();
         let _ = self.jobs.send(Job::Render(request, reply));
         Pending(result)
     }
 
+    /// Search `page` for `query` in the background; empty once ready if the
+    /// page or file does not exist.
     pub fn find(&self, page: PageRef, query: &str) -> Pending<Vec<Match>> {
         let (reply, result) = mpsc::channel();
         let _ = self.jobs.send(Job::Find {
@@ -156,11 +190,14 @@ fn render(page: &poppler::Page, r: RenderRequest) -> Option<Bitmap> {
     })
 }
 
-/// A result the worker is still working on.
+/// A result the worker is still working on; the receiving half of a job's
+/// one-shot reply channel.
 pub struct Pending<T>(mpsc::Receiver<T>);
 
+/// Outcome of polling a `Pending` result.
 pub enum Poll<T> {
     Ready(T),
+    /// Not ready within the timeout; poll again later.
     Waiting,
     /// The worker is gone; the result will never come.
     Failed,

@@ -51,14 +51,19 @@ const AUTOSCROLL_SPEED: f64 = 18.0;
 /// How long one idle slice may wait for the worker.
 const SLICE: Duration = Duration::from_millis(8);
 
+/// A cached thumbnail, keyed by page in `State::cache`.
 struct Thumb {
+    /// Rotation it was rendered at; a cache hit requires a match so a turned
+    /// page is re-rendered instead of showing a stale orientation.
     rotation: Rotation,
+    /// Pixel width it was rendered at; a cache hit requires a match so a
+    /// resized sidebar re-renders instead of showing a blurry scale.
     width_px: i32,
     /// `None` if the page could not be rendered (shown blank, not retried).
     surface: Option<cairo::ImageSurface>,
 }
 
-/// The thumbnail the worker is rendering.
+/// The thumbnail the worker is currently rendering, polled from idle time.
 struct ThumbJob {
     page: PageRef,
     rotation: Rotation,
@@ -111,6 +116,9 @@ impl State {
     }
 }
 
+/// The sidebar widget. `pages` names each item by its `PageRef` (see
+/// `set_document`/`set_pages`); `state` holds the mutable bits shared with
+/// the factory callbacks and drag-and-drop handlers set up in `new`.
 pub struct Sidebar {
     pub widget: gtk::ScrolledWindow,
     list: gtk::ListView,
@@ -591,6 +599,8 @@ fn draw_thumb(
     cr.stroke().ok();
 }
 
+/// Queue `page` for rendering, unless it is already queued or in flight, and
+/// make sure the idle callback that drains the queue is scheduled.
 fn request_render(state: &Rc<State>, page: PageRef) {
     {
         let mut pending = state.pending.borrow_mut();
@@ -690,6 +700,8 @@ fn start_next(state: &State) -> bool {
     }
 }
 
+/// Cache a finished render (evicting old entries past `CACHE_LIMIT` first)
+/// and redraw the thumbnail if it is still on screen.
 fn finish(state: &State, job: &ThumbJob, bitmap: Option<Bitmap>) {
     {
         let mut cache = state.cache.borrow_mut();

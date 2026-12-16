@@ -203,6 +203,8 @@ impl Render {
     }
 }
 
+/// Render `page` at `scale`, on white, without annotations: the raw pixels
+/// `verify` compares pixel by pixel.
 fn render(page: &poppler::Page, scale: f64) -> Result<Render, String> {
     let error = |e: cairo::Error| e.to_string();
     let (w, h) = page.size();

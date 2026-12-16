@@ -1,4 +1,8 @@
-//! Removing text in place, checked as poppler sees it.
+//! Removing text in place, checked as poppler sees it: synthetic one-page
+//! PDFs covering specific scenarios (rotation, kerning and scaling,
+//! composite fonts, marked content, drawings that must force a fallback to
+//! flattening) are built, redacted with `redact_in_place`, and checked with
+//! `verify`.
 
 use gtk::glib;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
@@ -68,6 +72,8 @@ struct Outcome {
     content: Vec<u8>,
 }
 
+/// Redact `rects` on page `id` of `doc` with `redact_in_place`, check the
+/// result against `verify`, and report what text is left or why it failed.
 fn redact(mut doc: Document, id: ObjectId, rects: &[[f64; 4]]) -> Outcome {
     let before = open(&doc);
     let original = before.page(0).unwrap();
@@ -97,6 +103,8 @@ fn redact(mut doc: Document, id: ObjectId, rects: &[[f64; 4]]) -> Outcome {
     Outcome { text, content }
 }
 
+/// Build a one-page document showing `content`, find `secret` on it, and
+/// redact just that.
 fn redact_text(content: &str, rotate: i64, secret: &str) -> Outcome {
     let (doc, id) = page(content, helvetica(), rotate);
     let rect = find(&open(&doc).page(0).unwrap(), secret);

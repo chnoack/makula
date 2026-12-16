@@ -17,6 +17,8 @@ pub struct PageSpace {
 }
 
 impl PageSpace {
+    /// The space of page `id`, which poppler renders at `size`. Fails if
+    /// the page has no crop or media box to place that rendering in.
     pub fn of(doc: &Document, id: ObjectId, size: (f64, f64)) -> Result<Self, String> {
         let crop = page_box(doc, id, "CropBox")
             .or_else(|| page_box(doc, id, "MediaBox"))

@@ -2278,6 +2278,7 @@ pub const COURIER: Metrics = Metrics {
     ],
 };
 
+/// Glyph name at each byte code in Adobe's StandardEncoding.
 pub const STANDARD: [Option<&str>; 256] = [
     None,
     None,
@@ -2537,6 +2538,7 @@ pub const STANDARD: [Option<&str>; 256] = [
     None,
 ];
 
+/// Glyph name at each byte code in WinAnsiEncoding.
 pub const WIN_ANSI: [Option<&str>; 256] = [
     None,
     None,
@@ -2796,6 +2798,7 @@ pub const WIN_ANSI: [Option<&str>; 256] = [
     Some("ydieresis"),
 ];
 
+/// Glyph name at each byte code in MacRomanEncoding.
 pub const MAC_ROMAN: [Option<&str>; 256] = [
     None,
     None,

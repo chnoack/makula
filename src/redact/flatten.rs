@@ -1,5 +1,7 @@
 //! Flattening a page: replacing what it draws by an image of it, with the
-//! redactions painted in.
+//! redactions painted in. The fallback for pages `redact_in_place` cannot
+//! safely edit, or whose edit fails `check::verify`: nothing of the
+//! original content is left to recover text from.
 
 use gtk::{cairo, gdk_pixbuf, glib};
 use lopdf::{Dictionary, Document, ObjectId, Stream, dictionary};

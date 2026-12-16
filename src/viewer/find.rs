@@ -1,4 +1,6 @@
-//! The search bar and incremental text search.
+//! The search bar UI: opening/closing it, stepping between matches, and
+//! driving `search.rs`'s matching page by page on the background `Worker` in
+//! idle time, so a slow page never freezes the window.
 
 use std::time::{Duration, Instant};
 
@@ -14,6 +16,8 @@ use crate::worker::{Pending, Poll};
 const SLICE: Duration = Duration::from_millis(8);
 
 impl Viewer {
+    /// Wire the search entry and bar to start, step through and stop a
+    /// search, and to hand the keyboard back to the page when closed.
     pub(super) fn setup_search(&self) {
         let entry = &self.0.search_entry;
 
@@ -78,6 +82,8 @@ impl Viewer {
             });
     }
 
+    /// Open the search bar, restoring the previous query if any so Enter
+    /// continues from where `n`/`N` left off.
     pub(super) fn open_search_bar(&self) {
         // Show the previous query again, so Enter continues where n/N left off.
         let query = self
@@ -96,6 +102,7 @@ impl Viewer {
         self.refresh();
     }
 
+    /// Close the search bar and give the keyboard back to the page.
     pub(super) fn close_search_bar(&self) {
         self.0.search_bar.set_search_mode(false);
         self.0.canvas.grab_focus();
@@ -235,6 +242,7 @@ impl Viewer {
         self.update_view();
     }
 
+    /// Move to the next or previous match and jump to it.
     pub(super) fn search_step(&self, forward: bool) {
         let moved = {
             let mut state = self.0.state.borrow_mut();

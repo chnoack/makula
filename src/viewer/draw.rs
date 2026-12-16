@@ -1,4 +1,8 @@
-//! Drawing the page, the selection and search highlights.
+//! The canvas's `gtk::DrawingArea` draw function: lays out the page (via
+//! `layout.rs`), gets a rendered bitmap from a background `Worker`, and
+//! paints it plus redaction, selection and search highlights. A small cache
+//! (`Rendered`, `RenderJobs`) lets a stale bitmap be reused or scaled while a
+//! fresh one renders, so scrolling and zooming never flash white.
 
 use std::time::Duration;
 
@@ -65,6 +69,8 @@ impl Rendered {
         })
     }
 
+    /// Whether this bitmap already covers `area` at the same page, rotation
+    /// and scale, so drawing can reuse it instead of asking the worker again.
     fn covers(
         &self,
         index: PageRef,
@@ -84,6 +90,11 @@ impl Rendered {
 }
 
 impl Viewer {
+    /// The canvas's draw function. Computes the page layout, reuses the
+    /// cached bitmap if it still covers the visible area (or asks the
+    /// worker to render it, falling back to a scaled stale bitmap while
+    /// resizing or pinching), then paints it followed by pending
+    /// redactions, the text selection and search-match highlights.
     pub(super) fn draw(&self, cr: &cairo::Context, width: f64, height: f64) {
         let state = self.0.state.borrow();
         let Some(doc) = state.doc.as_ref() else {
@@ -309,6 +320,8 @@ impl Viewer {
         });
     }
 
+    /// Debounce: ask for one full-quality re-render once resizing or
+    /// pinching settles, instead of on every intermediate frame.
     fn schedule_rerender(&self) {
         if self.0.rerender_scheduled.replace(true) {
             return;

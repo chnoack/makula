@@ -1,4 +1,9 @@
 //! Pure geometry: zoom levels and where the page sits inside the canvas.
+//!
+//! No GTK or poppler types here, so the placement and scrolling math can be
+//! unit-tested on its own. `viewer/draw.rs` calls `PageLayout::place` on every
+//! repaint to turn the current `Zoom` and pan into pixel coordinates, then
+//! uses `visible` to work out what area `worker.rs` needs to render.
 
 /// Zoom limits in logical pixels per PDF point (1.0 = 100 %).
 pub const MIN_SCALE: f64 = 0.1;
@@ -10,6 +15,7 @@ const STEPS: &[f64] = &[
     8.0,
 ];
 
+/// How the page is scaled to the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Zoom {
     /// Fit the whole page into the window.
@@ -32,10 +38,13 @@ pub fn step(current: f64, in_: bool) -> f64 {
     next.unwrap_or(if in_ { MAX_SCALE } else { MIN_SCALE })
 }
 
+/// Keep a manually entered or computed scale within `MIN_SCALE..=MAX_SCALE`.
 pub fn clamp_scale(scale: f64) -> f64 {
     scale.clamp(MIN_SCALE, MAX_SCALE)
 }
 
+/// Where a page sits in the canvas at a given zoom and scroll position, with
+/// everything `viewer/draw.rs` needs to paint it and drive the scrollbars.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageLayout {
     /// Top-left corner of the page in widget coordinates.
@@ -55,6 +64,10 @@ pub struct PageLayout {
 }
 
 /// Position on one axis: page origin, clamped pan, maximum pan.
+///
+/// A page smaller than the canvas on this axis is centred and cannot pan;
+/// a larger page is pinned to the canvas edge and `pan` is clamped to how
+/// far it can scroll.
 fn axis(canvas: f64, size: f64, pan: f64) -> (f64, f64, f64) {
     if size <= canvas {
         (((canvas - size) / 2.0).round(), 0.0, 0.0)
@@ -108,14 +121,18 @@ impl PageLayout {
         }
     }
 
+    /// On-screen width of the page, in logical pixels.
     pub fn width(&self) -> f64 {
         self.page_w * self.scale
     }
 
+    /// On-screen height of the page, in logical pixels.
     pub fn height(&self) -> f64 {
         self.page_h * self.scale
     }
 
+    /// Whether widget point `(wx, wy)` falls on the page (not in the margin
+    /// around it).
     pub fn contains(&self, wx: f64, wy: f64) -> bool {
         wx >= self.x && wy >= self.y && wx <= self.x + self.width() && wy <= self.y + self.height()
     }

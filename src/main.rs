@@ -1,4 +1,12 @@
 //! Makula — a native PDF previewer for Linux.
+//!
+//! Entry point: builds the `adw::Application` and wires its lifecycle to
+//! [`viewer::Viewer`], the main window. `activate` fires when the app is
+//! launched with no file (e.g. from a menu) and opens one empty viewer;
+//! `open` fires instead when the desktop hands the app one or more files
+//! (e.g. double-click, "Open With", `makula a.pdf b.pdf`), opening one
+//! viewer per file. Everything past the window — rendering, editing,
+//! saving — lives under `viewer` and the modules it depends on.
 
 mod commands;
 mod dialogs;
@@ -26,6 +34,8 @@ pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 pub const COPYRIGHT: &str = "© 2026 chnoack";
 
 fn main() -> gtk::glib::ExitCode {
+    // HANDLES_OPEN makes GTK route file arguments / file-manager "Open With"
+    // to `connect_open` below instead of `connect_activate`.
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
@@ -33,10 +43,12 @@ fn main() -> gtk::glib::ExitCode {
 
     app.connect_startup(|_| style::load());
 
+    // No file given: one empty window.
     app.connect_activate(|app| {
         viewer::Viewer::new(app).present();
     });
 
+    // One or more files given: one window per file, each opened right away.
     app.connect_open(|app, files, _hint| {
         for file in files {
             let viewer = viewer::Viewer::new(app);

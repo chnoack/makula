@@ -1,6 +1,11 @@
 //! Redaction: removing what lies under rectangles drawn on a page, for good,
 //! not just covering it.
 //!
+//! `viewer/redact.rs` lets the user draw the rectangles on a page;
+//! `save.rs` applies them while saving, trying `redact_in_place` first and
+//! falling back to `flatten_page` whenever that fails outright or `verify`
+//! finds its result wanting.
+//!
 //! The text under the rectangles is removed from the page, and the
 //! rectangles are painted over it (`redact_in_place`); the result is
 //! checked with poppler (`verify`). Where that cannot be done, or the check

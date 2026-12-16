@@ -277,9 +277,11 @@ fn strip_structure(doc: &mut Document, id: ObjectId, removed: &BTreeSet<ObjectId
 
 /// What redaction did to one page's content, as the structure tree sees it.
 struct Content<'a> {
+    /// The page the content belongs to; tags for other pages are left alone.
     page: ObjectId,
     /// Annotations removed.
     removed: &'a BTreeSet<ObjectId>,
+    /// What of the page's content was redacted.
     scope: &'a Scope<'a>,
 }
 

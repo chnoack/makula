@@ -3,6 +3,9 @@
 //! Pages are searched one by one (the viewer drives this from idle time),
 //! starting at the current page and wrapping around, so the first match
 //! after the current position shows up immediately even in long documents.
+//! `find_on_page` does the actual poppler lookup and is called from
+//! `worker.rs`, off the UI thread; `Search` is plain state that accumulates
+//! the results back on the UI thread and tracks which match is current.
 
 use poppler::{FindFlags, Page};
 
@@ -47,6 +50,10 @@ pub fn find_on_page(page: &Page, query: &str) -> Vec<Match> {
 }
 
 /// A running or finished search over a document.
+///
+/// Owned by the UI thread; it only accumulates results handed to it by
+/// `record` (typically computed on a worker thread) and does no searching
+/// itself.
 #[derive(Debug)]
 pub struct Search {
     pub query: String,

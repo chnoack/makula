@@ -7,6 +7,8 @@ use super::Viewer;
 use crate::layout::{PageLayout, Zoom};
 use crate::selection::{Granularity, Selection};
 
+/// Recognises multi-clicks (for word/line selection) from click timing and
+/// distance, using the desktop's double-click settings.
 #[derive(Default)]
 pub(super) struct ClickTracker {
     pub(super) count: u32,
@@ -39,12 +41,18 @@ impl ClickTracker {
     }
 }
 
+/// An in-progress text-selection drag.
 pub(super) struct Drag {
+    /// Where the drag started, in unrotated page points.
     pub(super) anchor: (f64, f64),
+    /// Character, word or line, set by how many clicks started the drag.
     pub(super) granularity: Granularity,
 }
 
 impl Viewer {
+    /// Wire every input controller on the canvas: the draw callback, resize,
+    /// drag (text selection or, in redact mode, drawing a redaction),
+    /// right-click menu, scroll/zoom, pinch-zoom, and the pointer cursor.
     pub(super) fn setup_canvas(&self) {
         let canvas = &self.0.canvas;
 
@@ -170,6 +178,8 @@ impl Viewer {
         canvas.add_controller(motion);
     }
 
+    /// Replace the selection and redraw, unless it is unchanged or there is
+    /// no document to select in.
     pub(super) fn set_selection(&self, selection: Selection) {
         {
             let mut state = self.0.state.borrow_mut();
@@ -181,6 +191,7 @@ impl Viewer {
         self.update_view();
     }
 
+    /// The text under the current selection, if any and if it covers text.
     fn selected_text(&self) -> Option<String> {
         let state = self.0.state.borrow();
         let doc = state.doc.as_ref()?;
@@ -189,6 +200,7 @@ impl Viewer {
             .text(|page| doc.poppler_page(page), doc.pages.as_slice())
     }
 
+    /// Copy the selected text to the clipboard, or toast why there is none.
     pub(super) fn copy(&self) {
         let (has_selection, text) = {
             let has = !self.0.state.borrow().selection.is_none();
@@ -214,6 +226,8 @@ impl Viewer {
         Some(state.doc.as_ref()?.to_page(layout.to_page(x, y)))
     }
 
+    /// Start tracking a drag at the widget position `(x, y)`: a plain click
+    /// clears the selection, a multi-click starts selecting by word or line.
     fn begin_selection(&self, x: f64, y: f64) {
         let Some(layout) = self.layout() else { return };
         let Some(anchor) = self.page_point(layout, x, y) else {
@@ -246,6 +260,7 @@ impl Viewer {
         self.set_selection(selection);
     }
 
+    /// Extend the in-progress selection to the current drag point.
     fn update_selection(&self, x: f64, y: f64) {
         let Some(layout) = self.layout() else { return };
         let Some((x2, y2)) = self.page_point(layout, x, y) else {
@@ -268,6 +283,7 @@ impl Viewer {
         self.set_selection(selection);
     }
 
+    /// Finish the drag and publish the selected text for middle-click paste.
     fn end_selection(&self) {
         self.0.state.borrow_mut().drag = None;
         // X11/Wayland convention: a mouse selection goes to the primary

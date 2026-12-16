@@ -1,5 +1,7 @@
-//! Redacting words in real files, to see where text can be removed in
-//! place and where pages fall back to images. Not run by default:
+//! Redacting words found by search in real-world PDFs, to spot-check what
+//! the synthetic cases in `in_place_tests.rs` can't: unusual fonts,
+//! encodings and layouts in the wild, and whether they are removed in
+//! place or force a fallback to flattening. Not run by default:
 //!
 //! MAKULA_REDACT_FILES=a.pdf:b.pdf cargo test corpus -- --ignored --nocapture
 //!
@@ -36,6 +38,8 @@ fn corpus() {
     }
 }
 
+/// Pick a few words found on `page`, redact them, and report whether the
+/// result was edited in place or flattened, and whether it passed `verify`.
 fn redact_words(bytes: &[u8], page: &poppler::Page, index: i32) -> String {
     let text = page.text().map(|t| t.to_string()).unwrap_or_default();
     let words: Vec<&str> = text

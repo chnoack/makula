@@ -5,6 +5,8 @@
 
 use gtk::gdk;
 
+/// Every action the user can trigger, independent of how (key, footer
+/// button or `win.` action). Looked up in `COMMANDS` for its details.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Command {
     NextPage,
@@ -43,6 +45,7 @@ pub enum Command {
     Quit,
 }
 
+/// How commands are grouped into sections of the help dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Navigation,
@@ -54,6 +57,7 @@ pub enum Group {
 }
 
 impl Group {
+    /// All groups, in the order shown in the help dialog.
     pub const ALL: [Group; 6] = [
         Group::Navigation,
         Group::Search,
@@ -77,6 +81,9 @@ impl Group {
     }
 }
 
+/// Everything about a command needed to bind it and document it: keyboard
+/// handling, the footer, the window actions and the help dialog all read
+/// from this.
 pub struct CommandInfo {
     pub command: Command,
     /// Name of the `win.` action.
@@ -90,6 +97,8 @@ pub struct CommandInfo {
     pub footer: Option<(&'static str, &'static str)>,
 }
 
+/// The single source of truth for every command: order here is the order
+/// shown within a group in the help dialog.
 pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         command: Command::NextPage,
@@ -365,6 +374,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
 ];
 
+/// The `CommandInfo` for `command`.
+///
+/// # Panics
+/// Never, as long as `COMMANDS` lists every `Command` variant (checked by
+/// the `table_is_complete_and_unique` test).
 pub fn info(command: Command) -> &'static CommandInfo {
     COMMANDS
         .iter()

@@ -1,4 +1,8 @@
 //! Text selection model and text extraction.
+//!
+//! `Selection` is pure state (no GTK types): the viewer updates it from mouse
+//! and keyboard input and uses `highlight_rects` to paint it and `text` to
+//! copy it, both backed by poppler's own text layer on the UI thread.
 
 use poppler::{Page, Rectangle, SelectionStyle};
 
@@ -29,6 +33,7 @@ pub enum Selection {
     Document,
 }
 
+/// Unit a drag selection snaps to, set by how many times the user clicked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Granularity {
     #[default]

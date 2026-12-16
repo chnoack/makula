@@ -1,4 +1,9 @@
 //! Application stylesheet.
+//!
+//! One CSS string, applied to the whole display on `startup`. Light/dark
+//! values mostly ride on libadwaita's `@named` colors, so only the handful
+//! of custom surfaces below (canvas, footer, keycaps) need an explicit
+//! `prefers-color-scheme` override.
 
 use gtk::gdk;
 
@@ -73,6 +78,7 @@ const CSS: &str = r#"
 }
 "#;
 
+/// Register `CSS` with the default display; called once on `startup`.
 pub fn load() {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);

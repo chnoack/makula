@@ -7,12 +7,17 @@ use gtk::prelude::*;
 
 use crate::commands::COMMANDS;
 
+/// The status bar: a scrollable row of hint buttons plus a status label.
 pub struct Footer {
     pub widget: gtk::Box,
+    /// The right-aligned message set by [`Footer::set_status`].
     status: gtk::Label,
 }
 
 impl Footer {
+    /// Build one hint button per command that opts into the footer
+    /// (`CommandInfo::footer`), each bound to its `win.` action so clicking
+    /// it behaves exactly like pressing the key.
     pub fn new() -> Self {
         let hints = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         for info in COMMANDS {

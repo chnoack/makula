@@ -1,4 +1,8 @@
-//! Page turns, scrolling, zoom and rotation.
+//! Page turns, scrolling, zoom and rotation, plus the page-list edits
+//! (delete, move, insert, undo) driven from the thumbnail sidebar and the
+//! "Insert Pages" dialog. Input handlers in `mod.rs`/`canvas.rs` call into
+//! here; the actual state lives in `OpenDocument` (`document.rs`) and in
+//! the viewer's shared `state` (zoom, pan), which `draw.rs` then renders.
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -76,6 +80,8 @@ impl Viewer {
         }
     }
 
+    /// Scroll a zoomed, horizontally-overflowing page, turning the page at
+    /// its ends (there is no horizontal pan target, so always to the top).
     pub(super) fn scroll_horizontally(&self, dx: f64) {
         let Some(layout) = self.layout() else { return };
         if layout.max_pan_x > 0.0 {
@@ -278,6 +284,12 @@ impl Viewer {
         }
     }
 
+    /// Scroll-event handler: Ctrl zooms (anchored at the pointer); otherwise
+    /// a zoomed page pans and only turns the page once panning hits the
+    /// edge, while a fitted page turns right away. A wheel's discrete
+    /// notches turn pages immediately; a touchpad's continuous swipes are
+    /// accumulated so a real swipe is needed, with a cooldown so one swipe
+    /// cannot turn more than one page.
     pub(super) fn on_scroll(
         &self,
         controller: &gtk::EventControllerScroll,

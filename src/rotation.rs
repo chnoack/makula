@@ -5,6 +5,7 @@
 
 use gtk::cairo::Matrix;
 
+/// A clockwise rotation in degrees, always 0, 90, 180 or 270.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rotation(u16);
 
@@ -24,6 +25,7 @@ impl Rotation {
         self.0
     }
 
+    /// Whether width and height are swapped on screen (90° or 270°).
     fn quarter_turned(self) -> bool {
         self.0 % 180 == 90
     }

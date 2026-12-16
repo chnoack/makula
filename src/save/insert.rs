@@ -160,6 +160,7 @@ pub(super) fn copy_pages(
 
 /// Copies objects of `source` into a document, each once.
 struct Copier<'a> {
+    /// The document being copied from.
     source: &'a Document,
     /// Objects of `source` → their copies.
     copies: BTreeMap<ObjectId, ObjectId>,
@@ -683,6 +684,8 @@ fn filter_order(
     kept
 }
 
+/// `filter_order` on a nested group array, kept (with its label, if any)
+/// only if something of it survives; `None` to drop it from its parent.
 fn filter_nested(
     source: &Document,
     nested: &[Object],
@@ -1011,10 +1014,14 @@ fn annotations(doc: &Document, page: ObjectId) -> Vec<ObjectId> {
         .collect()
 }
 
+/// `doc`'s catalog, or `None` for a broken file: inserting is skipped rather
+/// than failing the whole save over one malformed source.
 fn source_catalog(doc: &Document) -> Option<&Dictionary> {
     doc.catalog().ok()
 }
 
+/// The object id of `doc`'s catalog (the trailer's `/Root`), to attach
+/// copied form fields, layers and structure to.
 fn catalog_id(doc: &Document) -> Result<ObjectId, String> {
     doc.trailer
         .get(b"Root")

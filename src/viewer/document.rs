@@ -1,4 +1,8 @@
-//! The open PDF: poppler document, current page and unsaved edits.
+//! The document model behind an open PDF: the poppler document, page order,
+//! rotations, redactions and undo history. `files.rs` builds one on open and
+//! on reload after saving; `navigation.rs` and `redact.rs` mutate it as the
+//! user turns, reorders or redacts pages; `save.rs` reads `edits()` to write
+//! the changes back out.
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -12,6 +16,8 @@ use crate::rotation::Rotation;
 use crate::save::{Edits, Import};
 use crate::worker::Worker;
 
+/// An open PDF and everything about it that has not been saved yet: its
+/// imports, page order, rotations, redactions and undo history.
 pub(super) struct OpenDocument {
     pub(super) file: gio::File,
     pub(super) document: poppler::Document,
@@ -120,6 +126,9 @@ fn checked(
 }
 
 impl OpenDocument {
+    /// Open `file` with poppler and spawn its rendering workers. `password`
+    /// is only needed for an already-known-encrypted file; callers get
+    /// `LoadError::Encrypted` back and retry with a password otherwise.
     pub(super) fn load(file: &gio::File, password: Option<&str>) -> Result<Self, LoadError> {
         let name = display_name(file);
         let document = load_pdf(file, password)?;

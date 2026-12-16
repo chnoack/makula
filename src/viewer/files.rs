@@ -1,4 +1,12 @@
 //! Opening, password prompts, saving, Save As and the unsaved-changes prompt.
+//!
+//! This is where `Viewer::open` lives — `main.rs` calls it from the
+//! application's `open` and `activate` signals, and the "Open" action calls
+//! it too via `choose_file`. It builds the `OpenDocument` (see
+//! `document.rs`) and hands it to the rest of the viewer with
+//! `set_document`. Saving runs the actual write (`crate::save`) on a worker
+//! thread so a large PDF never freezes the window, then reloads the file so
+//! the window reflects exactly what is on disk.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -16,10 +24,10 @@ use crate::page::PageRef;
 use crate::save::{self, SaveError, Signatures};
 use crate::selection::Selection;
 
-/// A folder for display, with the home folder shortened to `~`.
 /// How long writing may take before a "Saving…" toast appears.
 const BUSY_TOAST_DELAY: Duration = Duration::from_millis(500);
 
+/// A folder for display, with the home folder shortened to `~`.
 fn display_folder(path: &Path) -> String {
     let home = glib::home_dir();
     match path.strip_prefix(&home) {
@@ -30,6 +38,9 @@ fn display_folder(path: &Path) -> String {
 }
 
 impl Viewer {
+    /// Open `file`, replacing the document currently shown. The entry point
+    /// `main.rs` calls for the application's `open`/`activate` signals and
+    /// for the "Open" action.
     pub fn open(&self, file: &gio::File) {
         if self.0.saving.get() {
             // The finished save would replace the new document again.
@@ -39,6 +50,9 @@ impl Viewer {
         self.open_with_password(file, None);
     }
 
+    /// Try to open `file` with `password`. On success, show it. If it is
+    /// encrypted, ask for a password (again, if one was already wrong) and
+    /// recurse with it; any other failure is reported with a toast.
     fn open_with_password(&self, file: &gio::File, password: Option<&str>) {
         match OpenDocument::load(file, password) {
             Ok(doc) => {
@@ -106,7 +120,9 @@ impl Viewer {
         self.save_with(Signatures::Keep, then);
     }
 
-    /// `save`, doing `signatures` if saving would invalidate them.
+    /// `save`, doing `signatures` if saving would invalidate them. If the
+    /// write is refused because it would invalidate a signature, asks for
+    /// confirmation and retries with `Signatures::Invalidate`.
     fn save_with(&self, signatures: Signatures, then: impl FnOnce(&Self, bool) + 'static) {
         let (file, name, edits, password) = {
             let state = self.0.state.borrow();
@@ -564,7 +580,11 @@ impl Viewer {
             .is_some_and(OpenDocument::is_edited)
     }
 
-    /// Close-request handler: ask before discarding unsaved changes.
+    /// Close-request handler: ask before discarding unsaved changes. Defers
+    /// the close while a save is running (so a file is never half-written),
+    /// proceeds at once if there is nothing to lose or the close was already
+    /// confirmed, and otherwise shows the prompt — unless one is already on
+    /// screen, in which case this is a repeat close request to ignore.
     pub(super) fn confirm_close(&self) -> glib::Propagation {
         if self.0.saving.get() {
             // Never leave a file half-written: close once saving is done.
@@ -649,7 +669,8 @@ impl Viewer {
         }
     }
 
-    /// Insert the pages of the PDF `bytes`, read from the file `name`.
+    /// Insert the pages of the PDF `bytes`, read from the file `name`. Like
+    /// `open_with_password`, asks for a password and retries if needed.
     fn insert_bytes(&self, name: String, bytes: Arc<[u8]>, password: Option<&str>) {
         match load_pdf_bytes(&name, &bytes, password) {
             Ok(document) => {

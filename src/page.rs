@@ -7,6 +7,8 @@ use std::str::FromStr;
 /// document's own file, the others were imported into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct PageRef {
+    /// Which file the page is in: 0 for the document's own file, otherwise
+    /// a 1-based index into `OpenDocument::imports`.
     pub file: usize,
     /// The page's index in its file, from 0.
     pub index: i32,
@@ -26,6 +28,7 @@ impl fmt::Display for PageRef {
     }
 }
 
+/// Parses the `file:index` format written by `Display`.
 impl FromStr for PageRef {
     type Err = ();
 

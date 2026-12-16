@@ -94,6 +94,8 @@ impl From<&str> for SaveError {
 pub struct Import {
     /// The file's name, for messages.
     pub name: String,
+    /// The file's bytes as read when its pages were shown, not re-read from
+    /// disk on save.
     pub bytes: Arc<[u8]>,
     /// The password it was opened with, if it is encrypted.
     pub password: Option<String>,
@@ -111,6 +113,7 @@ impl std::fmt::Debug for Import {
 }
 
 impl Edits {
+    /// Whether there is nothing to save: no need to touch the file at all.
     pub fn is_empty(&self) -> bool {
         self.deleted.is_empty()
             && self.order.is_none()
@@ -154,6 +157,8 @@ pub(crate) fn inherited_rotation(doc: &Document, page: ObjectId) -> i64 {
         .unwrap_or(0)
 }
 
+/// A path next to `path` to write to before the atomic rename, distinct per
+/// process so two instances saving at once don't collide.
 fn temp_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
@@ -329,11 +334,16 @@ fn page_ids(doc: &Document) -> Vec<ObjectId> {
 /// The page objects of `PageRef`s: the document's own pages as it was
 /// loaded, and the pages copied in from other files.
 struct PageIds {
+    /// Indexed like the document's own pages as it was loaded, before any
+    /// deletion or reordering.
     own: Vec<ObjectId>,
+    /// Pages copied in by `copy_inserted_pages`, keyed by the `PageRef` they
+    /// were inserted as.
     imported: HashMap<PageRef, ObjectId>,
 }
 
 impl PageIds {
+    /// The page object a `PageRef` from `Edits` now refers to.
     fn get(&self, page: PageRef) -> Result<ObjectId, String> {
         let id = match page.file {
             0 => usize::try_from(page.index)
@@ -684,6 +694,7 @@ fn aes256(password: &str) -> Result<EncryptionState, String> {
     .map_err(|e| e.to_string())
 }
 
+/// Cryptographically random bytes for an encryption key or file identifier.
 fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0u8; N];
     fs::File::open("/dev/urandom")

@@ -1,5 +1,8 @@
-//! Redact mode: dragging rectangles over what to remove for good when the
-//! document is saved.
+//! Redact mode: dragging rectangles on the canvas over what to remove for
+//! good. This only handles the UI side — recording the areas on
+//! `OpenDocument` and drawing them (actual drawing is in `draw.rs`). The
+//! permanent removal of text and images under them happens later, on save,
+//! in `crate::redact`.
 
 use gtk::prelude::*;
 
@@ -36,6 +39,8 @@ impl Viewer {
         self.update_view();
     }
 
+    /// Start dragging a redaction rectangle at the canvas point `(x, y)`
+    /// (ignored if it is off the page).
     pub(super) fn begin_redaction(&self, x: f64, y: f64) {
         let Some(point) = self.redaction_point(x, y) else {
             return;
@@ -44,6 +49,7 @@ impl Viewer {
         self.0.canvas.queue_draw();
     }
 
+    /// Extend the in-progress drag to the canvas point `(x, y)`.
     pub(super) fn update_redaction(&self, x: f64, y: f64) {
         let Some(point) = self.redaction_point(x, y) else {
             return;

@@ -16,6 +16,8 @@ use super::core_fonts::{self, Metrics};
 const ASCENT: f64 = 950.0;
 const DESCENT: f64 = -350.0;
 
+/// A font loaded far enough to split its strings into character codes and
+/// know each one's advance and vertical extent.
 #[derive(Debug)]
 pub struct Font {
     /// Two bytes per code (composite fonts), else one.
@@ -40,7 +42,8 @@ enum Widths {
     },
 }
 
-/// One character code of a string.
+/// One character code decoded from a shown string, located within it so the
+/// bytes it came from can be spliced out.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Code {
     pub code: u32,
@@ -104,6 +107,9 @@ impl Font {
     }
 }
 
+/// Build the `Font` for a simple (Type1/TrueType) font: widths by code, from
+/// the font's own `Widths` array, the matching standard font's metrics, or
+/// both where the font states widths only for some codes.
 fn simple(doc: &Document, font: &Dictionary) -> Result<Font, String> {
     let descriptor = dict(doc, font.get(b"FontDescriptor").ok());
     let core = core_metrics(font);
@@ -144,6 +150,8 @@ fn simple(doc: &Document, font: &Dictionary) -> Result<Font, String> {
     })
 }
 
+/// Build the `Font` for an Identity-H composite font: widths by CID, read
+/// from the descendant font's `W` array (and its default `DW`).
 fn composite(doc: &Document, font: &Dictionary) -> Result<Font, String> {
     match font.get(b"Encoding").and_then(Object::as_name) {
         Ok(b"Identity-H") => {}

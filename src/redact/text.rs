@@ -218,6 +218,7 @@ impl Bounds {
 /// The graphics state, as far as text and placement go.
 #[derive(Debug, Clone)]
 struct Graphics {
+    /// Current transformation matrix: user space → device space.
     ctm: Matrix,
     /// The clip, as a bounding box (`None`: the whole page).
     clip: Option<[f64; 4]>,
@@ -226,9 +227,12 @@ struct Graphics {
     /// Horizontal scaling, 1 = 100 %.
     scaling: f64,
     leading: f64,
+    /// The font last set with `Tf`, loaded once and cached here, or why
+    /// loading it failed; `None` before the first `Tf`.
     font: Option<Result<Rc<Font>, String>>,
     size: f64,
     rise: f64,
+    /// Text rendering mode (`Tr`); 4 and up add the text to the clip.
     mode: i64,
 }
 
@@ -271,8 +275,10 @@ struct Marked {
 struct Interpreter<'a> {
     doc: &'a Document,
     resources: Option<&'a Dictionary>,
+    /// The redaction rectangles, user space.
     areas: Vec<[f64; 4]>,
     fonts: HashMap<Vec<u8>, Result<Rc<Font>, String>>,
+    /// Graphics states saved by `q`, restored by `Q`.
     stack: Vec<Graphics>,
     graphics: Graphics,
     /// The text matrix and the text line matrix.
@@ -293,6 +299,9 @@ struct Interpreter<'a> {
 }
 
 impl Interpreter<'_> {
+    /// Replay one content-stream operation: track graphics/text state, and
+    /// rewrite text, path and marked-content operators that touch a
+    /// redaction. Unhandled operators are passed through unchanged.
     fn run(&mut self, op: Operation) -> Result<(), String> {
         let n = |i: usize| number(&op.operands, i);
         match op.operator.as_str() {
@@ -494,6 +503,7 @@ impl Interpreter<'_> {
         self.text = self.line;
     }
 
+    /// Apply a pending clip (`W`/`W*`) now that the path painting it ended.
     fn end_path(&mut self, bounds: Bounds) {
         if std::mem::take(&mut self.clipping) {
             let clip = bounds.0.unwrap_or_default();

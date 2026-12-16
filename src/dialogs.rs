@@ -1,9 +1,14 @@
 //! The help (`?`) and about (`i`) modals.
+//!
+//! The help dialog's keyboard section is generated entirely from
+//! `commands::COMMANDS`, so it always matches the real bindings; only the
+//! mouse section below is written out by hand.
 
 use adw::prelude::*;
 
 use crate::commands::{COMMANDS, Group};
 
+/// A row of key-cap labels, e.g. for one command's bindings.
 fn keycaps(keys: &[&str]) -> gtk::Box {
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -18,12 +23,15 @@ fn keycaps(keys: &[&str]) -> gtk::Box {
     row
 }
 
+/// A preferences-style row: a title with its key caps on the trailing side.
 fn row(title: &str, keys: &[&str]) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(title).build();
     row.add_suffix(&keycaps(keys));
     row
 }
 
+/// Show the "Navigation & Shortcuts" dialog, one group per section, plus a
+/// hand-written mouse section.
 pub fn show_help(parent: &impl IsA<gtk::Widget>) {
     let page = adw::PreferencesPage::new();
 
@@ -70,6 +78,7 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>) {
     dialog.present(Some(parent));
 }
 
+/// Show the standard libadwaita "About Makula" dialog.
 pub fn show_about(parent: &impl IsA<gtk::Widget>) {
     let about = adw::AboutDialog::builder()
         .application_name(crate::APP_NAME)

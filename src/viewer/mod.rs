@@ -1,4 +1,9 @@
-//! The main window: header bar, page canvas and footer.
+//! The main window: header bar, page canvas, sidebar and footer, plus the
+//! state and signal wiring that ties them to an open document. `canvas.rs`
+//! handles pointer input, `draw.rs` paints the page, `find.rs` drives the
+//! search bar, and the sibling modules not documented here (`document.rs`,
+//! `files.rs`, `navigation.rs`, `redact.rs`) hold the document model and the
+//! rest of the interaction logic.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -34,14 +39,23 @@ const KEY_SCROLL_STEP: f64 = 64.0;
 struct State {
     doc: Option<OpenDocument>,
     selection: Selection,
+    /// Anchor and granularity of an in-progress text-selection drag.
     drag: Option<Drag>,
     clicks: ClickTracker,
+    /// When the last scroll event arrived, to tell a fresh gesture from a
+    /// continuing one.
     last_scroll_us: i64,
+    /// Scroll distance accumulated since the last page turn (trackpads send
+    /// many small events, so turning needs a threshold).
     scroll_acc: f64,
     zoom: Zoom,
     pan: (f64, f64),
+    /// Last known pointer position, for the cursor shape.
     pointer: Option<(f64, f64)>,
+    /// The zoom scale when a pinch gesture began, scaled by its delta.
     pinch_start: f64,
+    /// The in-document search in progress, if the bar is open (or was,
+    /// before it was closed without clearing the matches).
     search: Option<Search>,
     /// Bumped whenever a search starts or stops, to cancel stale workers.
     search_generation: u64,
@@ -55,6 +69,7 @@ struct State {
 struct Inner {
     window: adw::ApplicationWindow,
     title: adw::WindowTitle,
+    /// Switches between the "no document" page and the sidebar+canvas view.
     stack: gtk::Stack,
     canvas: gtk::DrawingArea,
     context_menu: gtk::PopoverMenu,
@@ -66,8 +81,14 @@ struct Inner {
     search_entry: gtk::SearchEntry,
     search_label: gtk::Label,
     state: RefCell<State>,
+    /// The bitmap last painted to the canvas, kept to avoid a blank page
+    /// while a new one renders (see `draw.rs`).
     rendered: RefCell<Option<Rendered>>,
+    /// What the worker is rendering or last failed, so `draw` does not
+    /// resubmit a request already in flight.
     render_jobs: RefCell<RenderJobs>,
+    /// A delayed full-quality re-render (after a resize or pinch) is
+    /// pending.
     rerender_scheduled: Cell<bool>,
     /// Set once the user chose to close despite unsaved changes.
     force_close: Cell<bool>,
@@ -90,6 +111,10 @@ struct Inner {
 pub struct Viewer(Rc<Inner>);
 
 impl Viewer {
+    /// Build the window: header bar, search bar, canvas, sidebar and
+    /// footer, wrapped in an `adw::ToolbarView`; then wire up actions,
+    /// keyboard shortcuts, drag-and-drop and the canvas's draw function.
+    /// Returns it unpresented; call `present` to show it.
     pub fn new(app: &adw::Application) -> Self {
         let title = adw::WindowTitle::new(crate::APP_NAME, "");
         let header = header_bar(&title);
@@ -213,14 +238,19 @@ impl Viewer {
         self.0.window.present();
     }
 
+    /// A weak handle for signal closures, so they don't keep the window
+    /// alive after it closes.
     fn weak(&self) -> Weak<Inner> {
         Rc::downgrade(&self.0)
     }
 
+    /// Recover the `Viewer` a signal handler closed over, if the window
+    /// still exists.
     fn upgrade(weak: &Weak<Inner>) -> Option<Viewer> {
         weak.upgrade().map(Viewer)
     }
 
+    /// Register a `win.*` action for every command, each calling `execute`.
     fn setup_actions(&self) {
         for info in COMMANDS {
             let action = gio::SimpleAction::new(info.action, None);
@@ -235,6 +265,8 @@ impl Viewer {
         }
     }
 
+    /// Map key presses to commands and activate the matching action, unless
+    /// a dialog, the context menu or the search field wants the key instead.
     fn setup_keyboard(&self) {
         let keys = gtk::EventControllerKey::new();
         // Capture phase: our single-letter shortcuts win over focused buttons,
@@ -271,6 +303,7 @@ impl Viewer {
         self.0.window.add_controller(keys);
     }
 
+    /// Open a file dropped anywhere on the window.
     fn setup_drop(&self) {
         let target = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
         let weak = self.weak();
@@ -286,6 +319,8 @@ impl Viewer {
         self.0.toasts.add_controller(target);
     }
 
+    /// Run `command`, the single dispatch point for every action, button,
+    /// menu entry and shortcut. A no-op if `can_execute` currently forbids it.
     fn execute(&self, command: Command) {
         // Disabled actions never reach here; this also covers direct calls.
         let allowed = {
@@ -415,6 +450,8 @@ impl Viewer {
         }
     }
 
+    /// Update the window title, the enabled state of every action, the
+    /// search match count and the footer status to match the current state.
     fn refresh_widgets(&self) {
         let state = self.0.state.borrow();
         let scale = self.layout().map_or(1.0, |l| l.scale);
@@ -557,6 +594,8 @@ impl Viewer {
         }
     }
 
+    /// Where and at what scale the current page sits on the canvas, from its
+    /// size, the canvas size and the zoom/pan state. `None` with no document.
     fn layout(&self) -> Option<PageLayout> {
         let state = self.0.state.borrow();
         let (w, h) = state.doc.as_ref()?.display_size();
