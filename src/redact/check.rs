@@ -41,7 +41,7 @@ pub fn verify(
 ) -> Result<(), String> {
     // Characters must keep clear of redactions. A box touching one a
     // little is a character next to it: boxes reach well beyond the ink.
-    for (character, [x1, y1, x2, y2]) in characters(edited) {
+    for (character, [x1, y1, x2, y2]) in characters(edited)? {
         let enough = TOUCH.max(TOUCH_SHARE * (y2 - y1).max(x2 - x1));
         let covered = redactions.iter().any(|r| {
             let [rx1, ry1, rx2, ry2] = r.rect;
@@ -128,19 +128,29 @@ fn compare(
 }
 
 /// Each character of `page`'s text with its box, in page coordinates.
-fn characters(page: &poppler::Page) -> Vec<(char, [f64; 4])> {
-    let Some(text) = page.text() else {
-        return Vec::new();
+/// Fails if poppler gives no box for some characters: the text cannot be
+/// checked then.
+fn characters(page: &poppler::Page) -> Result<Vec<(char, [f64; 4])>, String> {
+    let text: Vec<char> = page.text().map(|t| t.chars().collect()).unwrap_or_default();
+    let unchecked = || {
+        if text.iter().all(|c| c.is_whitespace()) {
+            Ok(Vec::new())
+        } else {
+            Err("the text's layout is unknown".to_owned())
+        }
     };
     let mut rectangles: *mut poppler::ffi::PopplerRectangle = std::ptr::null_mut();
     let mut n: std::os::raw::c_uint = 0;
-    // SAFETY: poppler fills in an array of `n` rectangles it allocated with
-    // g_malloc, which is copied and then freed here; poppler-rs has no
-    // binding for this call.
+    // SAFETY: on success, poppler fills in an array of `n` rectangles it
+    // allocated with g_malloc; it is read only if not null, copied, then
+    // freed here. poppler-rs has no binding for this call.
     let boxes: Vec<[f64; 4]> = unsafe {
         let page: *mut poppler::ffi::PopplerPage = page.to_glib_none().0;
         if poppler::ffi::poppler_page_get_text_layout(page, &mut rectangles, &mut n) == 0 {
-            return Vec::new();
+            return unchecked();
+        }
+        if rectangles.is_null() {
+            return unchecked();
         }
         let boxes = std::slice::from_raw_parts(rectangles, n as usize)
             .iter()
@@ -149,11 +159,16 @@ fn characters(page: &poppler::Page) -> Vec<(char, [f64; 4])> {
         gtk::glib::ffi::g_free(rectangles.cast());
         boxes
     };
-    // One rectangle per character of the text.
-    text.chars()
+    // One rectangle per character of the text; if not, which box is
+    // whose cannot be told.
+    if boxes.len() != text.len() {
+        return Err("the text's layout does not match the text".into());
+    }
+    Ok(text
+        .into_iter()
         .zip(boxes)
         .map(|(c, [x1, y1, x2, y2])| (c, [x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)]))
-        .collect()
+        .collect())
 }
 
 /// A page rendered on white, without annotations.
