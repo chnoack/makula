@@ -1,10 +1,11 @@
 # Makula
 
-A clean, native PDF previewer for Linux, written in Rust. Makula runs natively
-on Wayland (and tested with [niri](https://github.com/YaLTeR/niri)). It provides
-a clean decluttered UI: a quiet header bar, one page filling the view on a
-neutral canvas, an optional thumbnail sidebar, and no menu bar. The canvas
-follows the system's light or dark style.
+A clean, native PDF previewer written in Rust. Makula runs natively on Linux
+with Wayland (and tested with [niri](https://github.com/YaLTeR/niri)), and
+also builds and runs on macOS. It provides a clean decluttered UI: a quiet
+header bar, one page filling the view on a neutral canvas, an optional
+thumbnail sidebar, and no menu bar. The canvas follows the system's light or
+dark style.
 
 Built with GTK 4, libadwaita and Poppler.
 
@@ -168,10 +169,15 @@ sudo pacman -S gtk4 libadwaita poppler-glib
 sudo apt install libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev
 # Fedora
 sudo dnf install gtk4-devel libadwaita-devel poppler-glib-devel
+# macOS (Homebrew)
+brew install pkgconf gtk4 libadwaita poppler
 
 cargo run --release -- path/to/document.pdf
 cargo test
 ```
+
+On macOS, GTK uses its native Quartz backend rather than Wayland, so the
+window is a regular Mac window; everything else works the same.
 
 Before a release, check the dependencies for known vulnerabilities (RustSec),
 licenses compatible with MIT, duplicates and their sources
