@@ -196,12 +196,30 @@ Pages, thumbnails and search run on worker threads with their own Poppler
 instances, so a hostile PDF (a “PDF bomb” that takes seconds to render) slows
 down only that page and never freezes the window.
 
-To install locally:
+To install locally (puts the `makula` binary in `~/.cargo/bin`, on
+`PATH` by default on both Linux and macOS). On macOS this is a bare
+executable, so it shows a generic icon in the Dock; see
+[macOS app bundle](#macos-app-bundle) below for the proper icon:
 
 ```sh
 cargo install --path .
+```
+
+On Linux, also register the desktop entry and icon so it shows up in
+application launchers:
+
+```sh
 install -Dm644 linux/io.github.makula.Makula.desktop ~/.local/share/applications/io.github.makula.Makula.desktop
 install -Dm644 icons/io.github.makula.Makula.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.makula.Makula.svg
+```
+
+To uninstall:
+
+```sh
+cargo uninstall makula
+# Linux, if the desktop entry and icon were installed:
+rm ~/.local/share/applications/io.github.makula.Makula.desktop
+rm ~/.local/share/icons/hicolor/scalable/apps/io.github.makula.Makula.svg
 ```
 
 ### macOS app bundle
@@ -215,6 +233,29 @@ Builds a release binary, renders `icons/io.github.makula.Makula.svg` into an
 `.icns`, and assembles an ad-hoc signed `Makula.app` with `macos/Info.plist`.
 Requires Xcode Command Line Tools and `librsvg` (`brew install librsvg`,
 already pulled in by `gtk4`).
+
+On macOS, the Dock icon only comes from this bundle, not from the bare
+`cargo install` binary. To install it locally and still launch it by typing
+`makula` in a terminal:
+
+```sh
+mkdir -p ~/Applications
+rm -rf ~/Applications/Makula.app
+cp -R target/release/macos/Makula.app ~/Applications/Makula.app
+
+cat > ~/.cargo/bin/makula <<'EOF'
+#!/usr/bin/env bash
+# Launches the Makula.app bundle (for its Dock icon) instead of running a
+# bare binary. Re-created by Makula's own install steps; if you
+# `cargo install --path .` again, this gets overwritten with the raw binary
+# and needs to be put back.
+exec open -a Makula "$@"
+EOF
+chmod +x ~/.cargo/bin/makula
+```
+
+`makula file.pdf` then opens that file through the bundle. To uninstall,
+remove both: `rm -rf ~/Applications/Makula.app ~/.cargo/bin/makula`.
 
 ## Project layout
 
