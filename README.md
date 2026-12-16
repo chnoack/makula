@@ -198,9 +198,21 @@ To install locally:
 
 ```sh
 cargo install --path .
-install -Dm644 data/io.github.makula.Makula.desktop ~/.local/share/applications/io.github.makula.Makula.desktop
-install -Dm644 data/icons/io.github.makula.Makula.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.makula.Makula.svg
+install -Dm644 linux/io.github.makula.Makula.desktop ~/.local/share/applications/io.github.makula.Makula.desktop
+install -Dm644 icons/io.github.makula.Makula.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.makula.Makula.svg
 ```
+
+### macOS app bundle
+
+```sh
+./scripts/macos-bundle.sh
+open target/release/macos/Makula.app
+```
+
+Builds a release binary, renders `icons/io.github.makula.Makula.svg` into an
+`.icns`, and assembles an ad-hoc signed `Makula.app` with `macos/Info.plist`.
+Requires Xcode Command Line Tools and `librsvg` (`brew install librsvg`,
+already pulled in by `gtk4`).
 
 ## Project layout
 
@@ -227,9 +239,14 @@ src/
 ├── footer.rs     ratatui-style shortcut footer
 ├── dialogs.rs    help and about dialogs
 └── style.rs      stylesheet
-data/
-├── io.github.makula.Makula.desktop   desktop entry
-└── icons/io.github.makula.Makula.svg  app icon
+icons/
+└── io.github.makula.Makula.svg       app icon, shared by the Linux and macOS packaging
+linux/
+└── io.github.makula.Makula.desktop   desktop entry
+macos/
+└── Info.plist                        app bundle metadata, used by scripts/macos-bundle.sh
+scripts/
+└── macos-bundle.sh                   builds and packages the macOS .app bundle
 ```
 
 ## License
