@@ -3,7 +3,8 @@
 //! A hostile PDF can keep Poppler busy for seconds on a single page (a
 //! content stream inflating to gigabytes, a huge image). Doing that on the UI
 //! thread would freeze the window, so a worker thread opens its own Poppler
-//! instance of the document and does the work there.
+//! instance of the document (and of files imported into it) and does the
+//! work there.
 //!
 //! Poppler objects never cross threads: requests are plain values, and the
 //! results come back as plain pixel buffers and rectangles.
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use gtk::cairo;
 
+use crate::page::PageRef;
 use crate::render::render_area;
 use crate::rotation::Rotation;
 use crate::search::{self, Match};
@@ -22,7 +24,7 @@ use crate::search::{self, Match};
 /// pixels of the rotated page at `scale` device pixels per point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderRequest {
-    pub page: i32,
+    pub page: PageRef,
     pub rotation: Rotation,
     pub scale: f64,
     pub x: i32,
@@ -53,15 +55,21 @@ impl Bitmap {
 }
 
 enum Job {
+    /// Open the next file: imported files are numbered from 1 in the order
+    /// they are opened.
+    Open {
+        uri: String,
+        password: Option<String>,
+    },
     Render(RenderRequest, mpsc::Sender<Option<Bitmap>>),
     Find {
-        page: i32,
+        page: PageRef,
         query: String,
         reply: mpsc::Sender<Vec<Match>>,
     },
 }
 
-/// Handle to a worker thread for one document. Cheap to clone; the thread
+/// Handle to a worker thread for one document and its imported files. Cheap to clone; the thread
 /// ends when the last handle is dropped and its current job is finished.
 #[derive(Clone)]
 pub struct Worker {
@@ -76,18 +84,30 @@ impl Worker {
         let _ = thread::Builder::new()
             .name("makula-worker".into())
             .spawn(move || {
-                let document = poppler::Document::from_file(&uri, password.as_deref()).ok();
+                let open = |uri: &str, password: Option<&str>| {
+                    poppler::Document::from_file(uri, password).ok()
+                };
+                let mut files = vec![open(&uri, password.as_deref())];
+                let page = |files: &[Option<poppler::Document>], page: PageRef| {
+                    files.get(page.file)?.as_ref()?.page(page.index)
+                };
                 for job in queue {
                     // A dropped reply means nobody waits for the result any more.
                     match job {
+                        Job::Open { uri, password } => {
+                            files.push(open(&uri, password.as_deref()));
+                        }
                         Job::Render(request, reply) => {
-                            let bitmap = document.as_ref().and_then(|d| render(d, request));
+                            let bitmap =
+                                page(&files, request.page).and_then(|p| render(&p, request));
                             let _ = reply.send(bitmap);
                         }
-                        Job::Find { page, query, reply } => {
-                            let matches = document
-                                .as_ref()
-                                .and_then(|d| d.page(page))
+                        Job::Find {
+                            page: target,
+                            query,
+                            reply,
+                        } => {
+                            let matches = page(&files, target)
                                 .map(|p| search::find_on_page(&p, &query))
                                 .unwrap_or_default();
                             let _ = reply.send(matches);
@@ -98,13 +118,18 @@ impl Worker {
         Self { jobs }
     }
 
+    /// Open an imported file; it becomes file 1, 2, … in `PageRef`s.
+    pub fn open(&self, uri: String, password: Option<String>) {
+        let _ = self.jobs.send(Job::Open { uri, password });
+    }
+
     pub fn render(&self, request: RenderRequest) -> Pending<Option<Bitmap>> {
         let (reply, result) = mpsc::channel();
         let _ = self.jobs.send(Job::Render(request, reply));
         Pending(result)
     }
 
-    pub fn find(&self, page: i32, query: &str) -> Pending<Vec<Match>> {
+    pub fn find(&self, page: PageRef, query: &str) -> Pending<Vec<Match>> {
         let (reply, result) = mpsc::channel();
         let _ = self.jobs.send(Job::Find {
             page,
@@ -115,9 +140,8 @@ impl Worker {
     }
 }
 
-fn render(document: &poppler::Document, r: RenderRequest) -> Option<Bitmap> {
-    let page = document.page(r.page)?;
-    let surface = render_area(&page, r.rotation, r.scale, r.x, r.y, r.width, r.height).ok()?;
+fn render(page: &poppler::Page, r: RenderRequest) -> Option<Bitmap> {
+    let surface = render_area(page, r.rotation, r.scale, r.x, r.y, r.width, r.height).ok()?;
     let (width, height, stride) = (surface.width(), surface.height(), surface.stride());
     let data = surface.take_data().ok()?.to_vec();
     Some(Bitmap {
@@ -176,10 +200,10 @@ mod tests {
     fn renders_and_finds_on_its_own_thread() {
         let path = sample();
         let uri = gtk::glib::filename_to_uri(&path, None).unwrap().to_string();
-        let worker = Worker::spawn(uri, None);
+        let worker = Worker::spawn(uri.clone(), None);
 
         let request = RenderRequest {
-            page: 0,
+            page: PageRef::own(0),
             rotation: Rotation::default().turned(true),
             scale: 1.0,
             x: 0,
@@ -193,16 +217,30 @@ mod tests {
             .unwrap();
         assert_eq!((surface.width(), surface.height()), (400, 300));
 
-        assert_eq!(ready(worker.find(0, "worker")).len(), 1);
-        // Out-of-range pages fail quietly instead of panicking the worker.
-        assert!(ready(worker.render(RenderRequest { page: 7, ..request })).is_none());
-        assert!(ready(worker.find(7, "worker")).is_empty());
+        assert_eq!(ready(worker.find(PageRef::own(0), "worker")).len(), 1);
+        // Out-of-range pages and files fail quietly instead of panicking
+        // the worker.
+        let missing = PageRef::own(7);
+        assert!(
+            ready(worker.render(RenderRequest {
+                page: missing,
+                ..request
+            }))
+            .is_none()
+        );
+        assert!(ready(worker.find(missing, "worker")).is_empty());
+        assert!(ready(worker.find(PageRef { file: 1, index: 0 }, "worker")).is_empty());
+
+        // An imported file becomes file 1.
+        worker.open(uri, None);
+        let imported = PageRef { file: 1, index: 0 };
+        assert_eq!(ready(worker.find(imported, "hello")).len(), 1);
         std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
     fn a_missing_document_fails_every_request() {
         let worker = Worker::spawn("file:///nonexistent/makula.pdf".into(), None);
-        assert!(ready(worker.find(0, "x")).is_empty());
+        assert!(ready(worker.find(PageRef::own(0), "x")).is_empty());
     }
 }

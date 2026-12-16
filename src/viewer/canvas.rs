@@ -168,7 +168,9 @@ impl Viewer {
     fn selected_text(&self) -> Option<String> {
         let state = self.0.state.borrow();
         let doc = state.doc.as_ref()?;
-        state.selection.text(&doc.document, doc.pages.as_slice())
+        state
+            .selection
+            .text(|page| doc.poppler_page(page), doc.pages.as_slice())
     }
 
     pub(super) fn copy(&self) {
@@ -203,7 +205,7 @@ impl Viewer {
         };
         let selection = {
             let mut state = self.0.state.borrow_mut();
-            let Some(page) = state.doc.as_ref().map(|d| d.page.index()) else {
+            let Some(page) = state.doc.as_ref().map(|d| d.current) else {
                 return;
             };
             let clicks = state.clicks.press(x, y);
@@ -239,7 +241,7 @@ impl Viewer {
                 return;
             };
             Selection::Area {
-                page: doc.page.index(),
+                page: doc.current,
                 x1: drag.anchor.0,
                 y1: drag.anchor.1,
                 x2,

@@ -7,6 +7,7 @@ use gtk::{cairo, glib};
 
 use super::Viewer;
 use crate::layout::PageLayout;
+use crate::page::PageRef;
 use crate::render::device_scale;
 use crate::rotation::Rotation;
 use crate::worker::{Bitmap, Pending, Poll, RenderRequest, Worker};
@@ -37,7 +38,7 @@ impl RenderJobs {
 /// A rendered part of a page. Only the visible area (plus some slack for
 /// panning) is rendered, so deep zoom levels stay cheap.
 pub(super) struct Rendered {
-    pub(super) index: i32,
+    pub(super) index: PageRef,
     pub(super) rotation: Rotation,
     /// Device pixels per PDF point.
     pub(super) scale: f64,
@@ -65,7 +66,7 @@ impl Rendered {
 
     fn covers(
         &self,
-        index: i32,
+        index: PageRef,
         rotation: Rotation,
         scale: f64,
         area: (i32, i32, i32, i32),
@@ -94,7 +95,7 @@ impl Viewer {
         // ---- page bitmap: render the visible area at device resolution ----
         let ds = device_scale(&self.0.canvas);
         let scale = layout.scale * ds;
-        let index = doc.page.index();
+        let index = doc.current;
         let (vx0, vy0, vx1, vy1) = layout.visible(width, height);
         let needed = (
             (vx0 * ds).floor() as i32,
@@ -163,7 +164,9 @@ impl Viewer {
         cr.restore().ok();
 
         // ---- selection highlight (multiplied, so text stays crisp) ----
-        let rects = state.selection.highlight_rects(&doc.page, layout.scale);
+        let rects = state
+            .selection
+            .highlight_rects(doc.current, &doc.page, layout.scale);
         if !rects.is_empty() {
             // The rectangles are in unrotated page space at `layout.scale`.
             let (w, h) = doc.page.size();
@@ -220,7 +223,12 @@ impl Viewer {
             Poll::Ready(bitmap) => {
                 let rendered = Rendered::new(request, bitmap);
                 if rendered.is_none() {
-                    eprintln!("makula: failed to render page {}", request.page + 1);
+                    let page = request.page;
+                    eprintln!(
+                        "makula: failed to render page {} of file {}",
+                        page.index + 1,
+                        page.file
+                    );
                     jobs.failed = Some(request);
                 }
                 rendered

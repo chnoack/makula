@@ -11,6 +11,7 @@ use gtk::{gio, glib};
 use super::Viewer;
 use super::document::{LoadError, OpenDocument};
 use crate::layout::Zoom;
+use crate::page::PageRef;
 use crate::save;
 use crate::selection::Selection;
 
@@ -193,9 +194,8 @@ impl Viewer {
             }
             Err(LoadError::Failed(message)) => return Err(message),
         };
-        if let Some(page) = doc.document.page(index) {
-            doc.page = page;
-        }
+        // Saved, the pages shown are the file's pages in order.
+        doc.show(PageRef::own(index));
         self.set_document(doc);
         Ok(())
     }
@@ -203,9 +203,11 @@ impl Viewer {
     /// Show `doc`. Selection and search matches are dropped: they belong to
     /// the previous document, or its old page orientation.
     fn set_document(&self, doc: OpenDocument) {
-        self.0
-            .sidebar
-            .set_document(&doc.document, &doc.rotations, doc.background.clone());
+        self.0.sidebar.set_document(
+            doc.document.clone(),
+            doc.pages.as_slice(),
+            doc.background.clone(),
+        );
         {
             let mut state = self.0.state.borrow_mut();
             state.doc = Some(doc);

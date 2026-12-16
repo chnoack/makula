@@ -4,6 +4,7 @@ mod commands;
 mod dialogs;
 mod footer;
 mod layout;
+mod page;
 mod render;
 mod rotation;
 mod save;

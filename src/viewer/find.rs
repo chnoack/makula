@@ -6,6 +6,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use super::{State, Viewer};
+use crate::page::PageRef;
 use crate::search::{Match, Search};
 use crate::worker::{Pending, Poll};
 
@@ -158,8 +159,8 @@ impl Viewer {
                         break true;
                     };
                     // Search positions are pages as shown; the worker
-                    // counts the pages of the file.
-                    let page = doc.pages.get(index as i32).unwrap_or(-1);
+                    // names pages by file.
+                    let page = doc.pages.get(index as i32).unwrap_or(PageRef::own(-1));
                     in_flight = Some((index, doc.background.find(page, &search.query)));
                 }
                 let (index, pending) = in_flight.take().expect("set above");

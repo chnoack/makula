@@ -3,6 +3,9 @@
 use adw::prelude::*;
 use gtk::gio;
 
+use std::collections::HashMap;
+
+use crate::page::PageRef;
 use crate::rotation::Rotation;
 use crate::save::Edits;
 use crate::worker::Worker;
@@ -10,13 +13,19 @@ use crate::worker::Worker;
 pub(super) struct OpenDocument {
     pub(super) file: gio::File,
     pub(super) document: poppler::Document,
+    /// Files whose pages were imported into the document: file 1, 2, … in
+    /// `PageRef`s.
+    pub(super) imports: Vec<poppler::Document>,
     pub(super) name: String,
     /// The pages shown, in order: deleted and moved pages until saved.
     pub(super) pages: PageOrder,
-    /// The page on screen. Kept alive so poppler can cache its text layout.
+    /// The page on screen.
+    pub(super) current: PageRef,
+    /// `current`, kept alive so poppler can cache its text layout.
     pub(super) page: poppler::Page,
-    /// Extra rotation per page of `document`, set with r / l / R / L.
-    pub(super) rotations: Vec<Rotation>,
+    /// Extra rotation of pages, set with r / l / R / L; unrotated pages are
+    /// left out.
+    pub(super) rotations: HashMap<PageRef, Rotation>,
     /// The password the document was opened with (encrypted PDFs only),
     /// kept in memory for saving and reloading.
     pub(super) password: Option<String>,
@@ -58,10 +67,12 @@ impl OpenDocument {
             background: Worker::spawn(uri, owned_password),
             file: file.clone(),
             document,
+            imports: Vec::new(),
             name,
             pages: PageOrder::new(n_pages),
+            current: PageRef::own(0),
             page,
-            rotations: vec![Rotation::default(); n_pages.max(0) as usize],
+            rotations: HashMap::new(),
             password: password.map(str::to_owned),
         })
     }
@@ -73,12 +84,35 @@ impl OpenDocument {
 
     /// Position of the current page among the pages shown.
     pub(super) fn position(&self) -> i32 {
-        self.pages.position_of(self.page.index()).unwrap_or(0)
+        self.pages.position_of(self.current).unwrap_or(0)
     }
 
-    /// The page shown at `position`.
-    pub(super) fn page_at(&self, position: i32) -> Option<poppler::Page> {
-        self.document.page(self.pages.get(position)?)
+    /// File `file` of the document: 0 is its own, then the imports.
+    pub(super) fn file(&self, file: usize) -> Option<&poppler::Document> {
+        match file {
+            0 => Some(&self.document),
+            n => self.imports.get(n - 1),
+        }
+    }
+
+    /// The poppler page `page` names.
+    pub(super) fn poppler_page(&self, page: PageRef) -> Option<poppler::Page> {
+        self.file(page.file)?.page(page.index)
+    }
+
+    /// Make `page` the current page. `false` if it does not exist.
+    pub(super) fn show(&mut self, page: PageRef) -> bool {
+        let Some(poppler_page) = self.poppler_page(page) else {
+            return false;
+        };
+        self.current = page;
+        self.page = poppler_page;
+        true
+    }
+
+    /// Make the page shown at `position` the current page.
+    pub(super) fn show_position(&mut self, position: i32) -> bool {
+        self.pages.get(position).is_some_and(|page| self.show(page))
     }
 
     /// Hide the pages at `positions` and show the one after the first of
@@ -91,9 +125,7 @@ impl OpenDocument {
         if !self.pages.delete(positions) {
             return false;
         }
-        if let Some(page) = self.page_at(first.min(self.n_pages() - 1)) {
-            self.page = page;
-        }
+        self.show_position(first.min(self.n_pages() - 1));
         true
     }
 
@@ -101,34 +133,32 @@ impl OpenDocument {
     /// order, and show the first of them. Returns where they are now.
     pub(super) fn move_pages(&mut self, positions: &[i32], gap: i32) -> Option<i32> {
         let start = self.pages.move_pages(positions, gap)?;
-        if let Some(page) = self.page_at(start) {
-            self.page = page;
-        }
+        self.show_position(start);
         Some(start)
     }
 
     /// Undo the last deletion or move, and show the page it was about.
     pub(super) fn undo(&mut self) -> bool {
-        let Some(index) = self.pages.undo() else {
+        let Some(page) = self.pages.undo() else {
             return false;
         };
-        if let Some(page) = self.document.page(index) {
-            self.page = page;
-        }
+        self.show(page);
         true
     }
 
-    /// Unsaved changes, for `save`.
+    /// Unsaved changes to the document's own pages, for `save`.
     pub(super) fn edits(&self) -> Edits {
         let deleted = self.pages.deleted(self.document.n_pages());
+        let mut rotations: Vec<(usize, u16)> = self
+            .rotations
+            .iter()
+            .filter(|(page, r)| page.file == 0 && r.degrees() != 0)
+            .map(|(page, r)| (page.index as usize, r.degrees()))
+            .filter(|(i, _)| deleted.binary_search(i).is_err())
+            .collect();
+        rotations.sort_unstable();
         Edits {
-            rotations: self
-                .rotations
-                .iter()
-                .enumerate()
-                .filter(|(i, r)| r.degrees() != 0 && deleted.binary_search(i).is_err())
-                .map(|(i, r)| (i, r.degrees()))
-                .collect(),
+            rotations,
             deleted,
             order: self.pages.order(),
         }
@@ -138,11 +168,23 @@ impl OpenDocument {
         !self.edits().is_empty()
     }
 
+    /// Rotation of the current page.
     pub(super) fn rotation(&self) -> Rotation {
-        self.rotations
-            .get(self.page.index() as usize)
-            .copied()
-            .unwrap_or_default()
+        self.rotation_of(self.current)
+    }
+
+    pub(super) fn rotation_of(&self, page: PageRef) -> Rotation {
+        self.rotations.get(&page).copied().unwrap_or_default()
+    }
+
+    /// Turn `page` by 90°.
+    pub(super) fn turn(&mut self, page: PageRef, clockwise: bool) {
+        let turned = self.rotation_of(page).turned(clockwise);
+        if turned.degrees() == 0 {
+            self.rotations.remove(&page);
+        } else {
+            self.rotations.insert(page, turned);
+        }
     }
 
     /// Size of the current page on screen (rotated), in PDF points.
@@ -158,19 +200,19 @@ impl OpenDocument {
     }
 }
 
-/// The pages shown and their order, as indices into the file, with a
+/// The pages shown and their order, as pages of the files, with a
 /// history to undo deleting and moving them.
 #[derive(Debug)]
 pub(super) struct PageOrder {
-    shown: Vec<i32>,
+    shown: Vec<PageRef>,
     /// Earlier versions of `shown`, each with the page that was changed.
-    history: Vec<(Vec<i32>, i32)>,
+    history: Vec<(Vec<PageRef>, PageRef)>,
 }
 
 impl PageOrder {
     pub(super) fn new(n_pages: i32) -> Self {
         Self {
-            shown: (0..n_pages.max(0)).collect(),
+            shown: (0..n_pages.max(0)).map(PageRef::own).collect(),
             history: Vec::new(),
         }
     }
@@ -179,21 +221,18 @@ impl PageOrder {
         self.shown.len() as i32
     }
 
-    pub(super) fn as_slice(&self) -> &[i32] {
+    pub(super) fn as_slice(&self) -> &[PageRef] {
         &self.shown
     }
 
-    /// The page of the file shown at `position`.
-    pub(super) fn get(&self, position: i32) -> Option<i32> {
+    /// The page shown at `position`.
+    pub(super) fn get(&self, position: i32) -> Option<PageRef> {
         self.shown.get(usize::try_from(position).ok()?).copied()
     }
 
-    /// Where page `index` of the file is shown.
-    pub(super) fn position_of(&self, index: i32) -> Option<i32> {
-        self.shown
-            .iter()
-            .position(|&i| i == index)
-            .map(|p| p as i32)
+    /// Where `page` is shown.
+    pub(super) fn position_of(&self, page: PageRef) -> Option<i32> {
+        self.shown.iter().position(|&p| p == page).map(|p| p as i32)
     }
 
     /// Hide the pages at `positions`; never all of them.
@@ -218,10 +257,10 @@ impl PageOrder {
     pub(super) fn move_pages(&mut self, positions: &[i32], gap: i32) -> Option<i32> {
         let positions = self.valid(positions);
         let gap = (gap.max(0) as usize).min(self.shown.len());
-        let moved: Vec<i32> = positions.iter().map(|&p| self.shown[p]).collect();
+        let moved: Vec<PageRef> = positions.iter().map(|&p| self.shown[p]).collect();
         let first = *moved.first()?;
         let at = gap - positions.iter().filter(|&&p| p < gap).count();
-        let mut order: Vec<i32> = (0..self.shown.len())
+        let mut order: Vec<PageRef> = (0..self.shown.len())
             .filter(|p| positions.binary_search(p).is_err())
             .map(|p| self.shown[p])
             .collect();
@@ -251,45 +290,66 @@ impl PageOrder {
     }
 
     /// Undo the last deletion or move. Returns the page it was about.
-    pub(super) fn undo(&mut self) -> Option<i32> {
-        let (shown, index) = self.history.pop()?;
+    pub(super) fn undo(&mut self) -> Option<PageRef> {
+        let (shown, page) = self.history.pop()?;
         self.shown = shown;
-        Some(index)
+        Some(page)
     }
 
-    /// The pages of a file with `n_pages` pages that are not shown, ascending.
+    /// The pages of the document's own file, with `n_pages` pages, that
+    /// are not shown, ascending.
     pub(super) fn deleted(&self, n_pages: i32) -> Vec<usize> {
         let mut shown = vec![false; n_pages.max(0) as usize];
-        for &i in &self.shown {
-            if let Some(s) = shown.get_mut(i as usize) {
+        for page in self.own() {
+            if let Some(s) = shown.get_mut(page) {
                 *s = true;
             }
         }
         (0..shown.len()).filter(|&i| !shown[i]).collect()
     }
 
-    /// The new order of the pages shown, if it differs from the file's.
+    /// The new order of the document's own pages shown, if it differs from
+    /// the file's.
     pub(super) fn order(&self) -> Option<Vec<usize>> {
-        let moved = self.shown.windows(2).any(|w| w[0] > w[1]);
-        moved.then(|| self.shown.iter().map(|&i| i as usize).collect())
+        let own: Vec<usize> = self.own().collect();
+        let moved = own.windows(2).any(|w| w[0] > w[1]);
+        moved.then_some(own)
+    }
+
+    /// The document's own pages shown, in order, as indices into its file.
+    fn own(&self) -> impl Iterator<Item = usize> + '_ {
+        self.shown
+            .iter()
+            .filter(|p| p.file == 0)
+            .map(|p| p.index as usize)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::PageOrder;
+    use crate::page::PageRef;
+
+    /// The pages shown, as indices into the document's own file.
+    fn shown(pages: &PageOrder) -> Vec<i32> {
+        pages.as_slice().iter().map(|p| p.index).collect()
+    }
+
+    fn own(index: i32) -> Option<PageRef> {
+        Some(PageRef::own(index))
+    }
 
     #[test]
     fn deleting_and_undoing() {
         let mut pages = PageOrder::new(4);
         assert!(pages.delete(&[1]));
         assert!(pages.delete(&[2]));
-        assert_eq!(pages.as_slice(), [0, 2]);
+        assert_eq!(shown(&pages), [0, 2]);
         assert_eq!(pages.deleted(4), [1, 3]);
         assert_eq!(pages.order(), None);
-        assert_eq!(pages.undo(), Some(3));
-        assert_eq!(pages.undo(), Some(1));
-        assert_eq!(pages.as_slice(), [0, 1, 2, 3]);
+        assert_eq!(pages.undo(), own(3));
+        assert_eq!(pages.undo(), own(1));
+        assert_eq!(shown(&pages), [0, 1, 2, 3]);
         assert_eq!(pages.undo(), None);
     }
 
@@ -297,9 +357,9 @@ mod tests {
     fn deletes_several_pages_in_one_step() {
         let mut pages = PageOrder::new(5);
         assert!(pages.delete(&[3, 1, 3, 9]));
-        assert_eq!(pages.as_slice(), [0, 2, 4]);
-        assert_eq!(pages.undo(), Some(1));
-        assert_eq!(pages.as_slice(), [0, 1, 2, 3, 4]);
+        assert_eq!(shown(&pages), [0, 2, 4]);
+        assert_eq!(pages.undo(), own(1));
+        assert_eq!(shown(&pages), [0, 1, 2, 3, 4]);
     }
 
     #[test]
@@ -310,7 +370,7 @@ mod tests {
         assert!(!pages.delete(&[5]));
         assert!(pages.delete(&[0, 1]));
         assert!(!pages.delete(&[0]));
-        assert_eq!(pages.as_slice(), [2]);
+        assert_eq!(shown(&pages), [2]);
     }
 
     #[test]
@@ -318,17 +378,17 @@ mod tests {
         let mut pages = PageOrder::new(4);
         // Into the gap after the last page.
         assert_eq!(pages.move_pages(&[0], 4), Some(3));
-        assert_eq!(pages.as_slice(), [1, 2, 3, 0]);
-        assert_eq!(pages.position_of(0), Some(3));
+        assert_eq!(shown(&pages), [1, 2, 3, 0]);
+        assert_eq!(pages.position_of(PageRef::own(0)), Some(3));
         assert_eq!(pages.order(), Some(vec![1, 2, 3, 0]));
         // Up, into the gap before the first page.
         assert_eq!(pages.move_pages(&[2], 0), Some(0));
-        assert_eq!(pages.as_slice(), [3, 1, 2, 0]);
+        assert_eq!(shown(&pages), [3, 1, 2, 0]);
         // Into the gaps right before or after itself: no move.
         assert_eq!(pages.move_pages(&[1], 1), None);
         assert_eq!(pages.move_pages(&[1], 2), None);
-        assert_eq!(pages.undo(), Some(3));
-        assert_eq!(pages.undo(), Some(0));
+        assert_eq!(pages.undo(), own(3));
+        assert_eq!(pages.undo(), own(0));
         assert_eq!(pages.order(), None);
     }
 
@@ -337,12 +397,12 @@ mod tests {
         let mut pages = PageOrder::new(6);
         // Pages 0 and 2 after page 4.
         assert_eq!(pages.move_pages(&[2, 0], 5), Some(3));
-        assert_eq!(pages.as_slice(), [1, 3, 4, 0, 2, 5]);
+        assert_eq!(shown(&pages), [1, 3, 4, 0, 2, 5]);
         // And back to the front, in one step.
         assert_eq!(pages.move_pages(&[3, 4], 0), Some(0));
-        assert_eq!(pages.as_slice(), [0, 2, 1, 3, 4, 5]);
-        assert_eq!(pages.undo(), Some(0));
-        assert_eq!(pages.as_slice(), [1, 3, 4, 0, 2, 5]);
+        assert_eq!(shown(&pages), [0, 2, 1, 3, 4, 5]);
+        assert_eq!(pages.undo(), own(0));
+        assert_eq!(shown(&pages), [1, 3, 4, 0, 2, 5]);
     }
 
     #[test]
@@ -359,7 +419,7 @@ mod tests {
         let mut pages = PageOrder::new(4);
         pages.delete(&[0]);
         pages.move_pages(&[2], 0);
-        assert_eq!(pages.as_slice(), [3, 1, 2]);
+        assert_eq!(shown(&pages), [3, 1, 2]);
         assert_eq!(pages.deleted(4), [0]);
         assert_eq!(pages.order(), Some(vec![3, 1, 2]));
     }

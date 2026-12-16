@@ -6,6 +6,7 @@ use gtk::{gdk, glib};
 use super::Viewer;
 use super::document::OpenDocument;
 use crate::layout::{self, Zoom};
+use crate::page::PageRef;
 use crate::selection::Selection;
 
 /// Minimum time between two page turns caused by scrolling.
@@ -34,10 +35,9 @@ impl Viewer {
             if index == current {
                 return;
             }
-            let Some(page) = doc.page_at(index) else {
+            if !doc.show_position(index) {
                 return;
-            };
-            doc.page = page;
+            }
             state.drag = None;
             state.pan.1 = pan_y;
         }
@@ -141,15 +141,13 @@ impl Viewer {
             let Some(doc) = state.doc.as_mut() else {
                 return;
             };
-            let indices: Vec<i32> = if all_pages {
+            let pages: Vec<PageRef> = if all_pages {
                 doc.pages.as_slice().to_vec()
             } else {
                 chosen.iter().filter_map(|&p| doc.pages.get(p)).collect()
             };
-            for index in indices {
-                if let Some(rotation) = doc.rotations.get_mut(index as usize) {
-                    *rotation = rotation.turned(clockwise);
-                }
+            for page in pages {
+                doc.turn(page, clockwise);
             }
             state.pan = (0.0, 0.0);
         }
@@ -165,8 +163,8 @@ impl Viewer {
     pub(super) fn delete_pages(&self) {
         let chosen = self.chosen_pages();
         let deleted = self.edit_pages(|doc| {
-            let indices: Vec<i32> = chosen.iter().filter_map(|&p| doc.pages.get(p)).collect();
-            doc.delete(&chosen).then_some(indices)
+            let pages: Vec<PageRef> = chosen.iter().filter_map(|&p| doc.pages.get(p)).collect();
+            doc.delete(&chosen).then_some(pages)
         });
         let Some(deleted) = deleted else {
             return;

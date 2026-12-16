@@ -320,7 +320,7 @@ impl Viewer {
             Command::RotateAllRight => self.rotate(true, true),
             Command::RotateAllLeft => self.rotate(true, false),
             Command::SelectPage => {
-                let page = self.0.state.borrow().doc.as_ref().map(|d| d.page.index());
+                let page = self.0.state.borrow().doc.as_ref().map(|d| d.current);
                 if let Some(page) = page {
                     self.set_selection(Selection::Page(page));
                 }

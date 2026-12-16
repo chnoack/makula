@@ -7,8 +7,8 @@
 //!
 //! Several thumbnails can be selected (Ctrl- and Shift-click) and dragged
 //! together to reorder the pages. Each item names its page
-//! in the file, so moving or deleting pages moves items without re-rendering
-//! them.
+//! (a `PageRef`, as text), so moving or deleting pages moves items without
+//! re-rendering them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 
+use crate::page::PageRef;
 use crate::render::device_scale;
 use crate::rotation::Rotation;
 use crate::worker::{Bitmap, Pending, Poll, RenderRequest, Worker};
@@ -58,7 +59,7 @@ struct Thumb {
 
 /// The thumbnail the worker is rendering.
 struct ThumbJob {
-    index: u32,
+    page: PageRef,
     rotation: Rotation,
     width_px: i32,
     result: Pending<Option<Bitmap>>,
@@ -68,14 +69,16 @@ type MoveHandler = Box<dyn Fn(Vec<u32>, u32)>;
 
 #[derive(Default)]
 struct State {
-    document: RefCell<Option<poppler::Document>>,
+    /// The document's own file, then the files imported into it.
+    files: RefCell<Vec<poppler::Document>>,
     worker: RefCell<Option<Worker>>,
     in_flight: RefCell<Option<ThumbJob>>,
-    rotations: RefCell<Vec<Rotation>>,
-    cache: RefCell<HashMap<u32, Thumb>>,
-    pending: RefCell<VecDeque<u32>>,
-    /// Drawing areas currently bound to a page index.
-    bound: RefCell<HashMap<u32, glib::WeakRef<gtk::DrawingArea>>>,
+    /// Rotated pages; the others are upright.
+    rotations: RefCell<HashMap<PageRef, Rotation>>,
+    cache: RefCell<HashMap<PageRef, Thumb>>,
+    pending: RefCell<VecDeque<PageRef>>,
+    /// Drawing areas currently bound to a page.
+    bound: RefCell<HashMap<PageRef, glib::WeakRef<gtk::DrawingArea>>>,
     idle_scheduled: Cell<bool>,
     /// Set while the selection is changed programmatically.
     syncing: Cell<bool>,
@@ -91,17 +94,17 @@ struct State {
 }
 
 impl State {
-    fn rotation(&self, index: u32) -> Rotation {
+    fn rotation(&self, page: PageRef) -> Rotation {
         self.rotations
             .borrow()
-            .get(index as usize)
+            .get(&page)
             .copied()
             .unwrap_or_default()
     }
 
-    fn page_size(&self, index: u32) -> Option<(f64, f64)> {
-        let doc = self.document.borrow();
-        Some(doc.as_ref()?.page(index as i32)?.size())
+    fn page_size(&self, page: PageRef) -> Option<(f64, f64)> {
+        let files = self.files.borrow();
+        Some(files.get(page.file)?.page(page.index)?.size())
     }
 }
 
@@ -144,12 +147,12 @@ impl Sidebar {
         factory.connect_bind(move |_, item| {
             let Some(state) = weak.upgrade() else { return };
             let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
-            let (Some(index), Some((area, _))) = (item_index(item), item_widgets(item)) else {
+            let (Some(page), Some((area, _))) = (item_page(item), item_widgets(item)) else {
                 return;
             };
-            let rotation = state.rotation(index);
+            let rotation = state.rotation(page);
             let (w, h) = state
-                .page_size(index)
+                .page_size(page)
                 .map_or((THUMB_MAX_W as i32, THUMB_MAX_H as i32), |(pw, ph)| {
                     thumb_size(pw, ph, rotation)
                 });
@@ -160,21 +163,21 @@ impl Sidebar {
             let weak = Rc::downgrade(&state);
             area.set_draw_func(move |area, cr, w, h| {
                 if let Some(state) = weak.upgrade() {
-                    draw_thumb(&state, area, index, cr, w as f64, h as f64);
+                    draw_thumb(&state, area, page, cr, w as f64, h as f64);
                 }
             });
             area.queue_draw();
-            state.bound.borrow_mut().insert(index, area.downgrade());
+            state.bound.borrow_mut().insert(page, area.downgrade());
         });
 
         let weak = Rc::downgrade(&state);
         factory.connect_unbind(move |_, item| {
             let Some(state) = weak.upgrade() else { return };
             let item = item.downcast_ref::<gtk::ListItem>().expect("a ListItem");
-            if let (Some(index), Some((area, _))) = (item_index(item), item_widgets(item)) {
+            if let (Some(page), Some((area, _))) = (item_page(item), item_widgets(item)) {
                 let mut bound = state.bound.borrow_mut();
-                if bound.get(&index).and_then(glib::WeakRef::upgrade).as_ref() == Some(&area) {
-                    bound.remove(&index);
+                if bound.get(&page).and_then(glib::WeakRef::upgrade).as_ref() == Some(&area) {
+                    bound.remove(&page);
                 }
             }
         });
@@ -236,25 +239,21 @@ impl Sidebar {
         selected_positions(&self.selection)
     }
 
-    /// Show the pages of a (new or reloaded) document.
-    /// Thumbnails are rendered by `worker`, off the UI thread.
-    pub fn set_document(
-        &self,
-        document: &poppler::Document,
-        rotations: &[Rotation],
-        worker: Worker,
-    ) {
+    /// Show `pages` of a (new or reloaded) document, unrotated; `document`
+    /// is its own file. Thumbnails are rendered by `worker`, off the UI
+    /// thread.
+    pub fn set_document(&self, document: poppler::Document, pages: &[PageRef], worker: Worker) {
         let state = &self.state;
         state.cache.borrow_mut().clear();
         state.pending.borrow_mut().clear();
         state.in_flight.replace(None);
         state.worker.replace(Some(worker));
-        state.document.replace(Some(document.clone()));
-        state.rotations.replace(rotations.to_vec());
+        state.files.replace(vec![document]);
+        state.rotations.borrow_mut().clear();
 
-        // Each item names its page of `document`: deleting pages moves the
-        // items but never changes which page an item shows.
-        let labels: Vec<String> = (0..document.n_pages()).map(|n| n.to_string()).collect();
+        // Each item names its page: deleting pages moves the items but
+        // never changes which page an item shows.
+        let labels: Vec<String> = pages.iter().map(PageRef::to_string).collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         state.syncing.set(true);
         self.pages.splice(0, self.pages.n_items(), &labels);
@@ -262,26 +261,27 @@ impl Sidebar {
     }
 
     /// Update page rotations; thumbnails of changed pages are re-rendered.
-    pub fn set_rotations(&self, rotations: &[Rotation]) {
-        let changed: Vec<u32> = {
+    pub fn set_rotations(&self, rotations: &HashMap<PageRef, Rotation>) {
+        let changed: Vec<PageRef> = {
             let old = self.state.rotations.borrow();
-            (0..rotations.len())
-                .filter(|&i| old.get(i) != rotations.get(i))
-                .map(|i| i as u32)
+            old.keys()
+                .chain(rotations.keys())
+                .filter(|&page| old.get(page) != rotations.get(page))
+                .copied()
                 .collect()
         };
-        self.state.rotations.replace(rotations.to_vec());
+        self.state.rotations.replace(rotations.clone());
         // Resize and redraw the visible thumbnails of the changed pages;
         // the others pick up their rotation when they are bound.
-        for index in changed {
+        for page in changed {
             let area = self
                 .state
                 .bound
                 .borrow()
-                .get(&index)
+                .get(&page)
                 .and_then(glib::WeakRef::upgrade);
-            if let (Some(area), Some((pw, ph))) = (area, self.state.page_size(index)) {
-                let (w, h) = thumb_size(pw, ph, rotations[index as usize]);
+            if let (Some(area), Some((pw, ph))) = (area, self.state.page_size(page)) {
+                let (w, h) = thumb_size(pw, ph, self.state.rotation(page));
                 area.set_content_width(w);
                 area.set_content_height(h);
                 area.queue_draw();
@@ -295,15 +295,17 @@ impl Sidebar {
         self.state.on_move.replace(Some(Box::new(f)));
     }
 
-    /// Show `pages` (indices into the document), in this order, after pages
-    /// were deleted or moved. Only the items that changed are replaced.
-    pub fn set_pages(&self, pages: &[i32]) {
-        let old: Vec<u32> = (0..self.pages.n_items())
+    /// Show `pages`, in this order, after pages were deleted or moved. Only
+    /// the items that changed are replaced.
+    pub fn set_pages(&self, pages: &[PageRef]) {
+        let old: Vec<PageRef> = (0..self.pages.n_items())
             .filter_map(|i| self.pages.string(i)?.parse().ok())
             .collect();
-        let new: Vec<u32> = pages.iter().map(|&p| p as u32).collect();
-        let (start, old_end, new_end) = changed_range(&old, &new);
-        let labels: Vec<String> = new[start..new_end].iter().map(u32::to_string).collect();
+        let (start, old_end, new_end) = changed_range(&old, pages);
+        let labels: Vec<String> = pages[start..new_end]
+            .iter()
+            .map(PageRef::to_string)
+            .collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         self.state.syncing.set(true);
         self.pages
@@ -332,10 +334,10 @@ impl Sidebar {
     }
 }
 
-/// The page of the document an item shows.
-fn item_index(item: &gtk::ListItem) -> Option<u32> {
+/// The page an item shows.
+fn item_page(item: &gtk::ListItem) -> Option<PageRef> {
     let label = item.item()?.downcast::<gtk::StringObject>().ok()?.string();
-    label.parse::<u32>().ok()
+    label.parse().ok()
 }
 
 /// Number the thumbnail by its position: the page number as shown.
@@ -354,7 +356,7 @@ fn item_widgets(item: &gtk::ListItem) -> Option<(gtk::DrawingArea, gtk::Label)> 
 }
 
 /// The part of `old` that differs from `new`: `(start, old end, new end)`.
-fn changed_range(old: &[u32], new: &[u32]) -> (usize, usize, usize) {
+fn changed_range<T: PartialEq>(old: &[T], new: &[T]) -> (usize, usize, usize) {
     let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let end = old[start..]
         .iter()
@@ -501,19 +503,19 @@ fn setup_autoscroll(state: &Rc<State>, widget: &gtk::ScrolledWindow) {
 fn draw_thumb(
     state: &Rc<State>,
     area: &gtk::DrawingArea,
-    index: u32,
+    page: PageRef,
     cr: &cairo::Context,
     w: f64,
     h: f64,
 ) {
-    let rotation = state.rotation(index);
+    let rotation = state.rotation(page);
     let width_px = (w * device_scale(area)).round() as i32;
 
     cr.set_source_rgb(1.0, 1.0, 1.0);
     cr.paint().ok();
 
     let cache = state.cache.borrow();
-    match cache.get(&index) {
+    match cache.get(&page) {
         Some(thumb) if thumb.rotation == rotation && thumb.width_px == width_px => {
             if let Some(surface) = &thumb.surface {
                 cr.save().ok();
@@ -528,7 +530,7 @@ fn draw_thumb(
         }
         _ => {
             drop(cache);
-            request_render(state, index);
+            request_render(state, page);
         }
     }
 
@@ -538,16 +540,16 @@ fn draw_thumb(
     cr.stroke().ok();
 }
 
-fn request_render(state: &Rc<State>, index: u32) {
+fn request_render(state: &Rc<State>, page: PageRef) {
     {
         let mut pending = state.pending.borrow_mut();
         let busy = state
             .in_flight
             .borrow()
             .as_ref()
-            .is_some_and(|job| job.index == index);
-        if !busy && !pending.contains(&index) {
-            pending.push_back(index);
+            .is_some_and(|job| job.page == page);
+        if !busy && !pending.contains(&page) {
+            pending.push_back(page);
         }
     }
     if state.idle_scheduled.replace(true) {
@@ -597,21 +599,21 @@ fn start_next(state: &State) -> bool {
         return false;
     };
     loop {
-        let Some(index) = state.pending.borrow_mut().pop_front() else {
+        let Some(page) = state.pending.borrow_mut().pop_front() else {
             return false;
         };
         let Some(area) = state
             .bound
             .borrow()
-            .get(&index)
+            .get(&page)
             .and_then(glib::WeakRef::upgrade)
         else {
             continue; // scrolled away in the meantime
         };
-        let Some((pw, ph)) = state.page_size(index) else {
+        let Some((pw, ph)) = state.page_size(page) else {
             continue;
         };
-        let rotation = state.rotation(index);
+        let rotation = state.rotation(page);
         // Render for the widget's actual size, so the drawn thumbnail always
         // matches what the draw function expects (no re-render loops).
         let ds = device_scale(&area);
@@ -619,7 +621,7 @@ fn start_next(state: &State) -> bool {
         let height_px = (f64::from(area.content_height()) * ds).round().max(1.0) as i32;
         let (rw, _) = rotation.size(pw, ph);
         let request = RenderRequest {
-            page: index as i32,
+            page,
             rotation,
             scale: f64::from(width_px) / rw,
             x: 0,
@@ -628,7 +630,7 @@ fn start_next(state: &State) -> bool {
             height: height_px,
         };
         state.in_flight.replace(Some(ThumbJob {
-            index,
+            page,
             rotation,
             width_px,
             result: worker.render(request),
@@ -645,7 +647,7 @@ fn finish(state: &State, job: &ThumbJob, bitmap: Option<Bitmap>) {
             cache.retain(|i, _| bound.contains_key(i));
         }
         cache.insert(
-            job.index,
+            job.page,
             Thumb {
                 rotation: job.rotation,
                 width_px: job.width_px,
@@ -656,7 +658,7 @@ fn finish(state: &State, job: &ThumbJob, bitmap: Option<Bitmap>) {
     if let Some(area) = state
         .bound
         .borrow()
-        .get(&job.index)
+        .get(&job.page)
         .and_then(glib::WeakRef::upgrade)
     {
         area.queue_draw();
