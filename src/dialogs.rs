@@ -7,8 +7,21 @@
 //! the usual about details (license, links) that don't fit alongside them.
 
 use adw::prelude::*;
+use gtk::gdk;
 
 use crate::commands::{COMMANDS, Group};
+
+/// The app icon, embedded at compile time so it always renders regardless
+/// of whether the system's GTK icon theme knows about `APP_ID` (on macOS,
+/// nothing registers it there even inside an app bundle).
+const ICON_SVG: &[u8] = include_bytes!("../icons/io.github.makula.Makula.svg");
+
+fn app_icon() -> gtk::Image {
+    match gdk::Texture::from_bytes(&gtk::glib::Bytes::from_static(ICON_SVG)) {
+        Ok(texture) => gtk::Image::from_paintable(Some(&texture)),
+        Err(_) => gtk::Image::from_icon_name(crate::APP_ID),
+    }
+}
 
 /// A row of key-cap labels, e.g. for one command's bindings.
 fn keycaps(keys: &[&str]) -> gtk::Box {
@@ -83,9 +96,8 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>) {
 /// Facts about the open document, shown in the info dialog's "Document"
 /// section; `None` there when no document is open.
 pub struct DocumentInfo {
-    pub name: String,
-    /// The folder it's in (or its URI, for a non-local file).
-    pub location: String,
+    /// The full file path (or its URI, for a non-local file).
+    pub path: String,
     /// `None` if its size could not be read.
     pub size: Option<u64>,
     pub pages: i32,
@@ -148,7 +160,7 @@ pub fn show_info(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>)
         .margin_start(24)
         .margin_end(24)
         .build();
-    let icon = gtk::Image::from_icon_name(crate::APP_ID);
+    let icon = app_icon();
     icon.set_pixel_size(64);
     let texts = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -174,8 +186,7 @@ pub fn show_info(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>)
 
     if let Some(doc) = document {
         let group = adw::PreferencesGroup::builder().title("Document").build();
-        group.add(&value_row("Name", &doc.name));
-        group.add(&value_row("Location", &doc.location));
+        group.add(&value_row("Path", &doc.path));
         let size = doc.size.map(human_size).unwrap_or_else(|| "—".to_owned());
         group.add(&value_row("Size", &size));
         group.add(&value_row("Pages", &doc.pages.to_string()));

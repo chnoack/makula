@@ -355,14 +355,12 @@ impl OpenDocument {
                 None => lopdf::Document::load_metadata(p).ok(),
             })
             .is_some_and(|metadata| metadata.encrypted);
-        let location = path
+        let display_path = path
             .as_deref()
-            .and_then(|p| p.parent())
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| self.file.uri().to_string());
         crate::dialogs::DocumentInfo {
-            name: self.name.clone(),
-            location,
+            path: display_path,
             size,
             pages: self.n_pages(),
             encrypted,
