@@ -7,7 +7,8 @@
 //! rewrite the whole file instead, so deleted pages are really gone and not
 //! just hidden behind an update. So does inserting the pages of other PDFs:
 //! they are copied in with everything they use (contents, fonts, images,
-//! annotations). Either way the result is written to a temporary file next to
+//! annotations) and what belongs to them: form fields, layers and, in a
+//! tagged document, their tags (see `insert`). Either way the result is written to a temporary file next to
 //! the target, which then atomically replaces it, so a failed save never
 //! leaves a broken PDF behind.
 
@@ -25,6 +26,9 @@ use lopdf::{
 };
 
 use crate::page::PageRef;
+
+mod insert;
+use insert::copy_inserted_pages;
 
 /// Unsaved changes to a document. Pages of file 0 are the document's own,
 /// as it is on disk; the others come from `imports`.
@@ -224,149 +228,6 @@ impl PageIds {
             .map(|&(p, degrees)| Ok((self.get(p)?, degrees)))
             .collect()
     }
-}
-
-/// Copy the pages `indices` of `source` into `doc`, with everything they
-/// use. Returns their new page objects, in order. The pages lose their
-/// place in the page tree of `source`: they get what they inherited from it
-/// themselves, and references to other pages of `source` (a link to a page
-/// that was not inserted, say) become null rather than copying those in.
-fn copy_pages(
-    doc: &mut Document,
-    source: &Document,
-    indices: &[usize],
-) -> Result<Vec<ObjectId>, String> {
-    let pages = page_ids(source);
-    let wanted: Vec<ObjectId> = indices
-        .iter()
-        .map(|&i| {
-            pages
-                .get(i)
-                .copied()
-                .ok_or_else(|| format!("Page {} not found", i + 1))
-        })
-        .collect::<Result<_, _>>()?;
-
-    struct Copier<'a> {
-        source: &'a Document,
-        /// Objects of `source` → their copies.
-        copies: BTreeMap<ObjectId, ObjectId>,
-        /// Copies yet to be filled in.
-        queue: Vec<(ObjectId, ObjectId)>,
-    }
-    impl Copier<'_> {
-        /// Point the references in `object` at copies, made as needed.
-        fn relink(&mut self, doc: &mut Document, object: &mut Object) {
-            match object {
-                Object::Reference(id) => {
-                    *object = match self.copies.get(id) {
-                        Some(&copy) => Object::Reference(copy),
-                        None if self.is_page_tree(*id) => Object::Null,
-                        None if !self.source.objects.contains_key(id) => Object::Null,
-                        None => {
-                            let copy = doc.new_object_id();
-                            self.copies.insert(*id, copy);
-                            self.queue.push((*id, copy));
-                            Object::Reference(copy)
-                        }
-                    }
-                }
-                Object::Array(items) => {
-                    for item in items {
-                        self.relink(doc, item);
-                    }
-                }
-                Object::Dictionary(dict) => {
-                    for (_, value) in dict.iter_mut() {
-                        self.relink(doc, value);
-                    }
-                }
-                Object::Stream(stream) => {
-                    for (_, value) in stream.dict.iter_mut() {
-                        self.relink(doc, value);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        /// A page or page tree node of `source`.
-        fn is_page_tree(&self, id: ObjectId) -> bool {
-            self.source
-                .get_dictionary(id)
-                .is_ok_and(|d| d.has_type(b"Page") || d.has_type(b"Pages"))
-        }
-    }
-
-    let mut copier = Copier {
-        source,
-        copies: BTreeMap::new(),
-        queue: Vec::new(),
-    };
-    let copies: Vec<ObjectId> = wanted
-        .iter()
-        .map(|&id| {
-            let copy = doc.new_object_id();
-            copier.copies.insert(id, copy);
-            copy
-        })
-        .collect();
-    for (&id, &copy) in wanted.iter().zip(&copies) {
-        let mut page = source
-            .get_dictionary(id)
-            .map_err(|e| e.to_string())?
-            .clone();
-        for key in INHERITABLE {
-            if !page.has(key.as_bytes())
-                && let Some(value) = inherited(source, id, key)
-            {
-                page.set(key, value.clone());
-            }
-        }
-        // Article beads and the structure tree stay behind with `source`.
-        for key in ["Parent", "B", "StructParents"] {
-            page.remove(key.as_bytes());
-        }
-        let mut page = Object::Dictionary(page);
-        copier.relink(doc, &mut page);
-        doc.objects.insert(copy, page);
-    }
-    while let Some((id, copy)) = copier.queue.pop() {
-        let mut object = source.get_object(id).map_err(|e| e.to_string())?.clone();
-        copier.relink(doc, &mut object);
-        doc.objects.insert(copy, object);
-    }
-    Ok(copies)
-}
-
-/// Copy the pages of other files that `edits` inserts into `doc`.
-fn copy_inserted_pages(
-    doc: &mut Document,
-    edits: &Edits,
-) -> Result<HashMap<PageRef, ObjectId>, String> {
-    let mut by_file: BTreeMap<usize, Vec<PageRef>> = BTreeMap::new();
-    for &page in edits.order.iter().flatten().filter(|p| p.file != 0) {
-        by_file.entry(page.file).or_default().push(page);
-    }
-    let mut copied = HashMap::new();
-    for (file, pages) in by_file {
-        let import = edits
-            .imports
-            .get(file - 1)
-            .ok_or("An inserted file is missing")?;
-        let name = import
-            .path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let bytes = fs::read(&import.path).map_err(|e| format!("Could not read “{name}”: {e}"))?;
-        let source = load(&bytes, import.password.as_deref())
-            .map_err(|e| format!("Could not read “{name}”: {e}"))?;
-        let indices: Vec<usize> = pages.iter().map(|p| p.index.max(0) as usize).collect();
-        let ids = copy_pages(doc, &source, &indices).map_err(|e| format!("“{name}”: {e}"))?;
-        copied.extend(pages.into_iter().zip(ids));
-    }
-    Ok(copied)
 }
 
 /// The page objects and page tree nodes changed by `rotations` (page
