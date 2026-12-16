@@ -20,6 +20,7 @@ mod draw;
 mod files;
 mod find;
 mod navigation;
+mod redact;
 
 use canvas::{ClickTracker, Drag};
 use document::OpenDocument;
@@ -44,6 +45,10 @@ struct State {
     search: Option<Search>,
     /// Bumped whenever a search starts or stops, to cancel stale workers.
     search_generation: u64,
+    /// Dragging draws redactions instead of selecting text.
+    redacting: bool,
+    /// The redaction being dragged: its corners in page points.
+    redact_drag: Option<((f64, f64), (f64, f64))>,
 }
 
 /// The window's widgets and state, shared by all signal handlers.
@@ -330,6 +335,12 @@ impl Viewer {
             Command::Undo => self.undo(),
             Command::SelectDocument => self.set_selection(Selection::Document),
             // Esc closes the thumbnails first, then clears the selection.
+            Command::Redact => {
+                let on = self.0.state.borrow().redacting;
+                self.set_redacting(!on);
+            }
+            // Esc leaves redact mode first.
+            Command::ClearSelection if self.0.state.borrow().redacting => self.set_redacting(false),
             Command::ClearSelection if self.0.search_bar.is_search_mode() => {
                 self.close_search_bar()
             }
@@ -465,10 +476,22 @@ impl Viewer {
         self.0
             .search_label
             .set_label(search_status.as_deref().unwrap_or(""));
+        let pending = doc
+            .redactions
+            .iter()
+            .filter(|(page, _)| doc.pages.position_of(*page).is_some())
+            .count();
         let status = match (search_status, &state.search) {
+            _ if state.redacting => {
+                "Redact: drag over what to remove when saving · x or Esc to stop".to_owned()
+            }
             (Some(found), Some(search)) if state.selection.is_none() => {
                 format!("“{}”: {found}", search.query)
             }
+            _ if state.selection.is_none() && pending > 0 => match pending {
+                1 => "1 area to redact when saving".to_owned(),
+                n => format!("{n} areas to redact when saving"),
+            },
             _ => state.selection.describe(doc.pages.as_slice()),
         };
         self.0.footer.set_status(&status);
@@ -494,7 +517,7 @@ impl Viewer {
                     && (self.chosen_pages().len() as i32) < doc.n_pages()
                     && !self.0.saving.get()
             }
-            Command::Undo => doc.pages.can_undo() && !self.0.saving.get(),
+            Command::Undo => doc.can_undo() && !self.0.saving.get(),
             Command::ZoomIn => scale < layout::MAX_SCALE,
             Command::ZoomOut => scale > layout::MIN_SCALE,
             Command::ZoomFit => state.zoom != Zoom::Fit,
@@ -502,6 +525,7 @@ impl Viewer {
             // Esc has something to close or clear.
             Command::ClearSelection => {
                 !state.selection.is_none()
+                    || state.redacting
                     || self.0.split.shows_sidebar()
                     || self.0.search_bar.is_search_mode()
                     || state.search.is_some()
@@ -511,6 +535,7 @@ impl Viewer {
             // document, and the file must not change underneath.
             Command::Open
             | Command::InsertPages
+            | Command::Redact
             | Command::Save
             | Command::SaveAs
             | Command::RotatePageRight
@@ -681,6 +706,7 @@ fn context_menu_model() -> gio::Menu {
             ("Rotate All Pages Left", Command::RotateAllLeft),
             ("Rotate All Pages Right", Command::RotateAllRight),
             ("Insert Pages From File…", Command::InsertPages),
+            ("Redact Areas", Command::Redact),
         ],
         &[
             ("Save Changes", Command::Save),

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::page::PageRef;
+use crate::redact::Redaction;
 use crate::rotation::Rotation;
 use crate::save::{Edits, Import};
 use crate::worker::Worker;
@@ -27,6 +28,10 @@ pub(super) struct OpenDocument {
     /// Extra rotation of pages, set with r / l / R / L; unrotated pages are
     /// left out.
     pub(super) rotations: HashMap<PageRef, Rotation>,
+    /// Areas to redact on saving, in the order they were drawn.
+    pub(super) redactions: Vec<(PageRef, Redaction)>,
+    /// What undo takes back, the last change last.
+    history: Vec<Change>,
     /// The password the document was opened with (encrypted PDFs only),
     /// kept in memory for saving and reloading.
     pub(super) password: Option<String>,
@@ -34,6 +39,15 @@ pub(super) struct OpenDocument {
     pub(super) view: Worker,
     /// Renders thumbnails and searches, so neither holds up the page.
     pub(super) background: Worker,
+}
+
+/// A change undo can take back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Pages deleted, moved or inserted (`PageOrder` has the details).
+    Pages,
+    /// The last of `redactions` added.
+    Redaction,
 }
 
 /// A file pages were inserted from.
@@ -126,6 +140,8 @@ impl OpenDocument {
             current: PageRef::own(0),
             page,
             rotations: HashMap::new(),
+            redactions: Vec::new(),
+            history: Vec::new(),
             password: password.map(str::to_owned),
         })
     }
@@ -178,6 +194,7 @@ impl OpenDocument {
         if !self.pages.delete(positions) {
             return false;
         }
+        self.history.push(Change::Pages);
         self.show_position(first.min(self.n_pages() - 1));
         true
     }
@@ -186,6 +203,7 @@ impl OpenDocument {
     /// order, and show the first of them. Returns where they are now.
     pub(super) fn move_pages(&mut self, positions: &[i32], gap: i32) -> Option<i32> {
         let start = self.pages.move_pages(positions, gap)?;
+        self.history.push(Change::Pages);
         self.show_position(start);
         Some(start)
     }
@@ -207,6 +225,7 @@ impl OpenDocument {
             })
             .collect();
         let start = self.pages.insert(&pages, gap)?;
+        self.history.push(Change::Pages);
         // The workers number files in the order they open them, like
         // `imports`, and from the same bytes.
         let (bytes, password) = (&source.bytes, &source.password);
@@ -217,10 +236,33 @@ impl OpenDocument {
         Some(start)
     }
 
-    /// Undo the last deletion, move or insertion, and show the page it was
-    /// about.
+    /// Redact `redaction` on the current page when saving.
+    pub(super) fn redact(&mut self, redaction: Redaction) {
+        self.redactions.push((self.current, redaction));
+        self.history.push(Change::Redaction);
+    }
+
+    /// The areas to redact on `page`.
+    pub(super) fn redactions_on(&self, page: PageRef) -> impl Iterator<Item = &Redaction> {
+        self.redactions
+            .iter()
+            .filter(move |(p, _)| *p == page)
+            .map(|(_, r)| r)
+    }
+
+    pub(super) fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Undo the last deletion, move, insertion or redaction, and show the
+    /// page it was about.
     pub(super) fn undo(&mut self) -> bool {
-        let Some(page) = self.pages.undo() else {
+        let page = match self.history.pop() {
+            Some(Change::Pages) => self.pages.undo(),
+            Some(Change::Redaction) => self.redactions.pop().map(|(page, _)| page),
+            None => None,
+        };
+        let Some(page) = page else {
             return false;
         };
         self.show(page);
@@ -237,11 +279,20 @@ impl OpenDocument {
             .map(|(&page, r)| (page, r.degrees()))
             .collect();
         rotations.sort_unstable();
+        // By page, in page order; deleted pages need none.
+        let mut redactions: Vec<(PageRef, Vec<Redaction>)> = Vec::new();
+        for &page in self.pages.as_slice() {
+            let on_page: Vec<Redaction> = self.redactions_on(page).copied().collect();
+            if !on_page.is_empty() {
+                redactions.push((page, on_page));
+            }
+        }
         Edits {
             rotations,
             deleted: self.pages.deleted(self.document.n_pages()),
             order: self.pages.order(),
             imports: self.imports.iter().map(|i| i.source.clone()).collect(),
+            redactions,
         }
     }
 
@@ -381,10 +432,6 @@ impl PageOrder {
         valid
     }
 
-    pub(super) fn can_undo(&self) -> bool {
-        !self.history.is_empty()
-    }
-
     /// Undo the last deletion or move. Returns the page it was about.
     pub(super) fn undo(&mut self) -> Option<PageRef> {
         let (shown, page) = self.history.pop()?;
@@ -507,7 +554,7 @@ mod tests {
         pages.move_pages(&[0], 3);
         pages.move_pages(&[2], 0);
         assert_eq!(pages.order(), None);
-        assert!(pages.can_undo());
+        assert!(pages.undo().is_some());
     }
 
     #[test]
@@ -627,5 +674,109 @@ mod insert_tests {
         assert_eq!(doc.current, PageRef::own(0));
         assert!(!doc.is_edited());
         let _ = std::fs::remove_file(own);
+    }
+
+    /// Where `text` is on `page`, in page points.
+    fn find(page: &poppler::Page, text: &str) -> [f64; 4] {
+        let (x1, y1, x2, y2) = crate::search::find_on_page(page, text)[0].rects[0];
+        [x1 - 1.0, y1 - 1.0, x2 + 1.0, y2 + 1.0]
+    }
+
+    #[test]
+    fn redactions_are_undone_in_turn_and_saved() {
+        use crate::redact::Redaction;
+
+        let own = pdf("redact-own", &["alpha secret", "beta", "gamma"]);
+        let other = pdf("redact-other", &["delta hidden"]);
+        let mut doc = OpenDocument::load(&gio::File::for_path(&own), None)
+            .ok()
+            .unwrap();
+        let bytes = super::read_pdf(&gio::File::for_path(&other)).unwrap();
+        let document = load_pdf_bytes("other.pdf", &bytes, None).ok().unwrap();
+        let source = Import {
+            name: "other.pdf".into(),
+            bytes,
+            password: None,
+        };
+        let white = [1.0; 3];
+
+        // Redact on the first page, turned by the user; then on a page
+        // that is deleted later, and on an inserted one.
+        doc.turn(PageRef::own(0), true);
+        let area = find(&doc.page, "secret");
+        doc.redact(Redaction {
+            rect: area,
+            fill: white,
+        });
+        doc.show(PageRef::own(2));
+        let gamma = find(&doc.page, "gamma");
+        doc.redact(Redaction {
+            rect: gamma,
+            fill: white,
+        });
+        assert!(doc.delete(&[2]));
+        assert_eq!(doc.insert(source, document, 1), Some(1));
+        let inserted = PageRef { file: 1, index: 0 };
+        let hidden = find(&doc.page, "hidden");
+        doc.redact(Redaction {
+            rect: hidden,
+            fill: white,
+        });
+
+        let edits = doc.edits();
+        // The deleted page's redaction is dropped; the rest are by page,
+        // in page order.
+        let pages: Vec<PageRef> = edits.redactions.iter().map(|(p, _)| *p).collect();
+        assert_eq!(pages, [PageRef::own(0), inserted]);
+
+        // Undo takes back the last change of either kind.
+        assert!(doc.undo());
+        assert_eq!(doc.redactions.len(), 2);
+        assert_eq!(doc.current, inserted);
+        assert!(doc.undo()); // the insertion
+        assert_eq!(doc.n_pages(), 2);
+        assert!(doc.undo()); // the deletion
+        assert_eq!(doc.n_pages(), 3);
+        assert!(doc.undo()); // the redaction on "gamma"
+        assert_eq!(doc.redactions.len(), 1);
+        assert_eq!(doc.current, PageRef::own(2));
+        assert!(
+            doc.is_edited(),
+            "the first redaction and the rotation are left"
+        );
+
+        // Saving the original edits removes the text under the
+        // redactions, and only that.
+        let saved = save::save(&own, &edits, None, Signatures::Keep).unwrap();
+        assert_eq!(saved.flattened, 0, "cairo's text can be removed precisely");
+        let uri = gtk::glib::filename_to_uri(&own, None).unwrap();
+        let saved = poppler::Document::from_file(&uri, None).unwrap();
+        assert_eq!(saved.n_pages(), 3);
+        let text = |i: i32| {
+            saved
+                .page(i)
+                .unwrap()
+                .text()
+                .map(|t| t.to_string())
+                .unwrap_or_default()
+        };
+        assert_eq!(text(0).trim(), "alpha");
+        assert_eq!(text(1).trim(), "delta");
+        assert!(text(2).contains("beta"));
+        let raw = std::fs::read(&own).unwrap();
+        let loaded = lopdf::Document::load_mem(&raw).unwrap();
+        // The user's rotation applies on top of the redacted page.
+        let first = loaded.get_dictionary(loaded.get_pages()[&1]).unwrap();
+        assert_eq!(first.get(b"Rotate").unwrap().as_i64().unwrap(), 90);
+        for stream in loaded.objects.values().filter_map(|o| o.as_stream().ok()) {
+            let content = stream
+                .decompressed_content()
+                .unwrap_or_else(|_| stream.content.clone());
+            for word in [&b"secret"[..], b"hidden"] {
+                assert!(!content.windows(word.len()).any(|w| w == word));
+            }
+        }
+        let _ = std::fs::remove_file(own);
+        let _ = std::fs::remove_file(other);
     }
 }

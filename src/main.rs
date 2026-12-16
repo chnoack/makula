@@ -5,6 +5,7 @@ mod dialogs;
 mod footer;
 mod layout;
 mod page;
+mod redact;
 mod render;
 mod rotation;
 mod save;

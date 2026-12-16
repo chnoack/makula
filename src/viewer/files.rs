@@ -132,8 +132,8 @@ impl Viewer {
         let job_password = password.clone();
         let job = move || save::save(&path, &edits, job_password.as_deref(), signatures);
         self.write_in_background(name.clone(), job, move |viewer, result| {
-            match result {
-                Ok(()) => {}
+            let saved = match result {
+                Ok(saved) => saved,
                 Err(SaveError::Signed) => {
                     return viewer.confirm_invalidating(&name, false, move |viewer, confirmed| {
                         if confirmed {
@@ -147,11 +147,11 @@ impl Viewer {
                     viewer.toast(&format!("Could not save “{name}”: {message}"));
                     return then(viewer, false);
                 }
-            }
+            };
             // Reload: the edits now live in the file itself.
             let index = viewer.current_page().unwrap_or(0);
             match viewer.reload(&file, password.as_deref(), index) {
-                Ok(()) => viewer.toast(&format!("Saved “{name}”")),
+                Ok(()) => viewer.toast(&saved_message(&name, "", &saved)),
                 // The changes are on disk; the window is just out of date.
                 Err(message) => viewer.toast(&format!("Saved, but reloading failed: {message}")),
             }
@@ -199,11 +199,11 @@ impl Viewer {
     /// Run `job`, which writes a file, on a worker thread so a large PDF never
     /// freezes the window; then `done` gets its result on the main thread.
     /// Meanwhile the document can still be read, but not changed or replaced.
-    fn write_in_background<E: From<String> + Send + 'static>(
+    fn write_in_background<T: Send + 'static, E: From<String> + Send + 'static>(
         &self,
         name: String,
-        job: impl FnOnce() -> Result<(), E> + Send + 'static,
-        done: impl FnOnce(&Self, Result<(), E>) + 'static,
+        job: impl FnOnce() -> Result<T, E> + Send + 'static,
+        done: impl FnOnce(&Self, Result<T, E>) + 'static,
     ) {
         self.0.saving.set(true);
         self.refresh();
@@ -274,7 +274,10 @@ impl Viewer {
             state.drag = None;
             state.search = None;
             state.search_generation += 1;
+            state.redacting = false;
+            state.redact_drag = None;
         }
+        self.0.sidebar.set_redactions(&[]);
         self.0.rendered.replace(None);
         self.0.render_jobs.borrow_mut().reset();
         self.update_view();
@@ -467,6 +470,7 @@ impl Viewer {
             };
             (doc.file.clone(), doc.edits(), doc.password.clone())
         };
+        let redacted = !edits.redactions.is_empty();
         let Some(source) = file.path() else {
             return;
         };
@@ -521,8 +525,8 @@ impl Viewer {
             )
         };
         self.write_in_background(name.clone(), job, move |viewer, result| {
-            match result {
-                Ok(()) => {}
+            let saved = match result {
+                Ok(saved) => saved,
                 Err(SaveError::Signed) => {
                     let copy = !same_file;
                     return viewer.confirm_invalidating(&name, copy, move |viewer, confirmed| {
@@ -535,14 +539,17 @@ impl Viewer {
                     viewer.toast(&format!("Could not save “{name}”: {message}"));
                     return;
                 }
-            }
+            };
             // From now on this window shows the new file.
             let index = viewer.current_page().unwrap_or(0);
+            let how = match (encrypt.is_some(), redacted && !same_file) {
+                (true, true) => ", encrypted (the original is not redacted)",
+                (true, false) => ", encrypted",
+                (false, true) => " (the original is not redacted)",
+                (false, false) => "",
+            };
             match viewer.reload(&new_file, encrypt.as_deref(), index) {
-                Ok(()) if encrypt.is_some() => {
-                    viewer.toast(&format!("Saved “{name}”, encrypted"));
-                }
-                Ok(()) => viewer.toast(&format!("Saved “{name}”")),
+                Ok(()) => viewer.toast(&saved_message(&name, how, &saved)),
                 Err(message) => viewer.toast(&format!("Saved, but opening failed: {message}")),
             }
         });
@@ -689,5 +696,15 @@ impl Viewer {
                 }
             },
         );
+    }
+}
+
+/// What to say once `name` was saved: `how` (", encrypted"), and which
+/// redacted pages had to become images.
+fn saved_message(name: &str, how: &str, saved: &save::Saved) -> String {
+    match saved.flattened {
+        0 => format!("Saved “{name}”{how}"),
+        1 => format!("Saved “{name}”{how}; a redacted page became an image"),
+        n => format!("Saved “{name}”{how}; {n} redacted pages became images"),
     }
 }

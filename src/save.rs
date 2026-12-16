@@ -26,6 +26,7 @@ use lopdf::{
 };
 
 use crate::page::PageRef;
+use crate::redact::{self, Redaction};
 
 mod insert;
 use insert::copy_inserted_pages;
@@ -43,6 +44,8 @@ pub struct Edits {
     pub order: Option<Vec<PageRef>>,
     /// Files pages were inserted from: file 1, 2, … of the `PageRef`s.
     pub imports: Vec<Import>,
+    /// Areas to redact, by page: those pages are flattened.
+    pub redactions: Vec<(PageRef, Vec<Redaction>)>,
 }
 
 /// What to do when writing would invalidate digital signatures of the
@@ -53,6 +56,14 @@ pub enum Signatures {
     Keep,
     /// Write anyway.
     Invalidate,
+}
+
+/// What saving did besides what was asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Saved {
+    /// Redacted pages turned into images: their text could not be removed
+    /// precisely.
+    pub flattened: usize,
 }
 
 /// Why a file was not written.
@@ -103,6 +114,7 @@ impl Edits {
     pub fn is_empty(&self) -> bool {
         self.deleted.is_empty()
             && self.order.is_none()
+            && self.redactions.is_empty()
             && self.rotations.iter().all(|(_, d)| d % 360 == 0)
     }
 
@@ -113,15 +125,15 @@ impl Edits {
 
     /// Whether the file has to be written anew, not just appended to.
     fn rewrites(&self) -> bool {
-        !self.deleted.is_empty() || self.inserts()
+        !self.deleted.is_empty() || self.inserts() || !self.redactions.is_empty()
     }
 }
 
 /// Page attributes that pages inherit from the page tree (PDF 32000, 7.7.3.4).
-const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
+pub(crate) const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
 
 /// Attribute `key` of a page, following inheritance from the page tree.
-fn inherited<'a>(doc: &'a Document, page: ObjectId, key: &str) -> Option<&'a Object> {
+pub(crate) fn inherited<'a>(doc: &'a Document, page: ObjectId, key: &str) -> Option<&'a Object> {
     let mut id = page;
     // The page tree is shallow; the limit only guards against broken files.
     for _ in 0..64 {
@@ -135,7 +147,7 @@ fn inherited<'a>(doc: &'a Document, page: ObjectId, key: &str) -> Option<&'a Obj
 }
 
 /// The PDF's own `/Rotate` of a page, following inheritance from the page tree.
-fn inherited_rotation(doc: &Document, page: ObjectId) -> i64 {
+pub(crate) fn inherited_rotation(doc: &Document, page: ObjectId) -> i64 {
     inherited(doc, page, "Rotate")
         .and_then(|rotate| doc.dereference(rotate).ok())
         .and_then(|(_, o)| o.as_i64().ok())
@@ -160,7 +172,7 @@ pub fn save(
     edits: &Edits,
     password: Option<&str>,
     signatures: Signatures,
-) -> Result<(), SaveError> {
+) -> Result<Saved, SaveError> {
     let (path, permissions) = writable_target(path)?;
     let permissions = permissions.ok_or("The file no longer exists")?;
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
@@ -168,20 +180,21 @@ pub fn save(
     if edits.rewrites() && signatures == Signatures::Keep && is_signed(&previous) {
         return Err(SaveError::Signed);
     }
-    let bytes = if !edits.rewrites() {
+    let (bytes, saved) = if !edits.rewrites() {
         // The appended changes are encrypted like the rest of the file.
-        incremental(bytes, previous, edits)?
+        (incremental(bytes, previous, edits)?, Saved::default())
     } else if previous.was_encrypted() {
         // Rewritten, the file needs its encryption anew. Without a password
         // (an owner-only protected file) that would drop its protection.
         let password = password.filter(|p| !p.is_empty()).ok_or(
-            "Pages can only be deleted from or inserted into this protected file in a copy (Save As)",
+            "Pages can only be deleted, inserted or redacted in a copy of this protected file (Save As)",
         )?;
-        rewrite(previous, edits, Some(password))?
+        rewrite(previous, (&bytes, Some(password)), edits, Some(password))?
     } else {
-        rewrite(previous, edits, None)?
+        rewrite(previous, (&bytes, password), edits, None)?
     };
-    Ok(write_atomically(&path, &bytes, Some(permissions))?)
+    write_atomically(&path, &bytes, Some(permissions))?;
+    Ok(saved)
 }
 
 /// Save the PDF at `source` with its unsaved `edits` as `target`.
@@ -199,7 +212,7 @@ pub fn save_as(
     target: &Path,
     encrypt: Option<&str>,
     signatures: Signatures,
-) -> Result<(), SaveError> {
+) -> Result<Saved, SaveError> {
     if encrypt.is_some_and(str::is_empty) {
         return Err("The password must not be empty".into());
     }
@@ -211,17 +224,18 @@ pub fn save_as(
     if !appends && signatures == Signatures::Keep && is_signed(&document) {
         return Err(SaveError::Signed);
     }
-    let bytes = if appends {
+    let (bytes, saved) = if appends {
         // Plain to plain: keep the original bytes, as Save does.
         if edits.is_empty() {
-            bytes
+            (bytes, Saved::default())
         } else {
-            incremental(bytes, document, edits)?
+            (incremental(bytes, document, edits)?, Saved::default())
         }
     } else {
-        rewrite(document, edits, encrypt)?
+        rewrite(document, (&bytes, password), edits, encrypt)?
     };
-    Ok(write_atomically(&target, &bytes, permissions)?)
+    write_atomically(&target, &bytes, permissions)?;
+    Ok(saved)
 }
 
 /// Resolve symlinks of an existing `path` and refuse read-only files.
@@ -485,7 +499,14 @@ fn incremental(bytes: Vec<u8>, previous: Document, edits: &Edits) -> Result<Vec<
 }
 
 /// Write the whole (decrypted) document anew, optionally encrypted.
-fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Vec<u8>, String> {
+/// `original` is the file `doc` was loaded from, with its password, to
+/// render pages to redact.
+fn rewrite(
+    mut doc: Document,
+    original: (&[u8], Option<&str>),
+    edits: &Edits,
+    encrypt: Option<&str>,
+) -> Result<(Vec<u8>, Saved), String> {
     // Page indices refer to the document as loaded: resolve them first.
     let own = page_ids(&doc);
     if !edits.deleted.is_empty() {
@@ -503,11 +524,13 @@ fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Ve
     }
     let imported = copy_inserted_pages(&mut doc, edits)?;
     let ids = PageIds { own, imported };
+    let flattened = redact_pages(&mut doc, &ids, original, edits)?;
+    // Rotations add to the page's own: after flattening, which keeps it.
     let (order, rotations) = (ids.order(edits)?, ids.rotations(edits)?);
     for (id, dict) in changed_pages(&doc, &rotations, order.as_deref())? {
         doc.objects.insert(id, Object::Dictionary(dict));
     }
-    if !edits.deleted.is_empty() || order.is_some() {
+    if !edits.deleted.is_empty() || order.is_some() || !edits.redactions.is_empty() {
         // Drop what only deleted pages (or old page tree nodes) used:
         // images, fonts, contents.
         doc.prune_objects();
@@ -529,7 +552,118 @@ fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Ve
     }
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| e.to_string())?;
-    Ok(out)
+    Ok((out, Saved { flattened }))
+}
+
+/// Redact the pages `edits` redacts: remove the text under the
+/// redactions, check the result, and flatten the pages where that fails,
+/// rendering them from the files they come from: `original` (the
+/// document's own, with its password) or the inserted ones. Returns how
+/// many pages were flattened.
+fn redact_pages(
+    doc: &mut Document,
+    ids: &PageIds,
+    original: (&[u8], Option<&str>),
+    edits: &Edits,
+) -> Result<usize, String> {
+    let mut files: HashMap<usize, poppler::Document> = HashMap::new();
+    let mut source = |page: PageRef| -> Result<poppler::Page, String> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = files.entry(page.file) {
+            let (bytes, password) = match page.file {
+                0 => (gtk::glib::Bytes::from(original.0), original.1),
+                n => {
+                    let import = edits
+                        .imports
+                        .get(n - 1)
+                        .ok_or("An inserted file is missing")?;
+                    let bytes = gtk::glib::Bytes::from_owned(import.bytes.clone());
+                    (bytes, import.password.as_deref())
+                }
+            };
+            let file = poppler::Document::from_bytes(&bytes, password)
+                .map_err(|e| format!("Could not render a page to redact: {}", e.message()))?;
+            entry.insert(file);
+        }
+        files[&page.file]
+            .page(page.index)
+            .ok_or_else(|| format!("Page {} not found", page.index + 1))
+    };
+
+    let mut flattened = 0;
+    let mut edited = Vec::new();
+    for (page, redactions) in &edits.redactions {
+        let id = ids.get(*page)?;
+        let original = source(*page)?;
+        match redact::redact_in_place(doc, id, original.size(), redactions) {
+            Ok(in_place) => edited.push((id, original, redactions, in_place)),
+            Err(_) => {
+                redact::flatten_page(doc, id, &original, redactions)?;
+                flattened += 1;
+            }
+        }
+    }
+    if edited.is_empty() {
+        return Ok(flattened);
+    }
+    // Check the edited pages as poppler sees them, each followed by its
+    // control, in a document of their own.
+    let pages: Vec<(ObjectId, &[u8])> = edited
+        .iter()
+        .map(|(id, _, _, in_place)| (*id, &in_place.control[..]))
+        .collect();
+    let check = only_pages(doc, &pages)?;
+    for (i, (id, original, redactions, in_place)) in edited.iter().enumerate() {
+        let (id, i) = (*id, 2 * i as i32);
+        let passed = match (check.page(i), check.page(i + 1)) {
+            (Some(page), Some(control)) => {
+                let removed = &in_place.removed;
+                redact::verify(&page, &control, original, redactions, removed).is_ok()
+            }
+            _ => false,
+        };
+        if !passed {
+            redact::flatten_page(doc, id, original, redactions)?;
+            flattened += 1;
+        }
+    }
+    Ok(flattened)
+}
+
+/// `doc` with only `pages`, each followed by a copy of it with other
+/// content, opened with poppler.
+fn only_pages(doc: &Document, pages: &[(ObjectId, &[u8])]) -> Result<poppler::Document, String> {
+    let mut copy = doc.clone();
+    let tree = copy
+        .catalog()
+        .and_then(|c| c.get(b"Pages"))
+        .and_then(Object::as_reference)
+        .map_err(|e| e.to_string())?;
+    let mut kids = Vec::new();
+    for &(page, other) in pages {
+        // What the page inherits from where it is in the tree, it keeps.
+        let inherited: Vec<(&str, Object)> = INHERITABLE
+            .iter()
+            .filter_map(|&key| Some((key, inherited(&copy, page, key)?.clone())))
+            .collect();
+        let dict = copy.get_dictionary_mut(page).map_err(|e| e.to_string())?;
+        for (key, value) in inherited {
+            dict.set(key, value);
+        }
+        dict.set("Parent", tree);
+        let mut twin = dict.clone();
+        let content = copy.add_object(lopdf::Stream::new(Dictionary::new(), other.to_vec()));
+        twin.set("Contents", content);
+        kids.push(Object::from(page));
+        kids.push(copy.add_object(twin).into());
+    }
+    let root = copy.get_dictionary_mut(tree).map_err(|e| e.to_string())?;
+    root.set("Count", kids.len() as i64);
+    root.set("Kids", kids);
+    copy.trailer.remove(b"Encrypt");
+    let mut bytes = Vec::new();
+    copy.save_to(&mut bytes).map_err(|e| e.to_string())?;
+    poppler::Document::from_bytes(&gtk::glib::Bytes::from_owned(bytes), None)
+        .map_err(|e| e.message().to_owned())
 }
 
 /// AES-256 (PDF 2.0, also read by every current viewer) with a random file

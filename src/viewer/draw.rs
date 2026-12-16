@@ -8,6 +8,7 @@ use gtk::{cairo, glib};
 use super::Viewer;
 use crate::layout::PageLayout;
 use crate::page::PageRef;
+use crate::redact::Redaction;
 use crate::render::device_scale;
 use crate::rotation::Rotation;
 use crate::worker::{Bitmap, Pending, Poll, RenderRequest, Worker};
@@ -162,6 +163,39 @@ impl Viewer {
             }
         }
         cr.restore().ok();
+
+        // ---- redactions: filled as they will be, outlined until saved ----
+        let dragged = state
+            .redact_drag
+            .map(|(a, b)| Redaction::new(a, b, [1.0; 3]));
+        let pending: Vec<&Redaction> = doc.redactions_on(doc.current).collect();
+        if !pending.is_empty() || dragged.is_some() {
+            let (w, h) = doc.page.size();
+            cr.save().ok();
+            cr.translate(layout.x, layout.y);
+            cr.scale(layout.scale, layout.scale);
+            cr.transform(rotation.matrix(w, h));
+            cr.set_line_width(1.5 / layout.scale);
+            cr.set_dash(&[4.0 / layout.scale, 3.0 / layout.scale], 0.0);
+            for redaction in pending {
+                let [x1, y1, x2, y2] = redaction.rect;
+                let [r, g, b] = redaction.fill;
+                cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+                cr.set_source_rgb(r, g, b);
+                cr.fill_preserve().ok();
+                cr.set_source_rgb(0.85, 0.1, 0.1);
+                cr.stroke().ok();
+            }
+            if let Some(dragged) = dragged {
+                let [x1, y1, x2, y2] = dragged.rect;
+                cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+                cr.set_source_rgba(0.85, 0.1, 0.1, 0.15);
+                cr.fill_preserve().ok();
+                cr.set_source_rgb(0.85, 0.1, 0.1);
+                cr.stroke().ok();
+            }
+            cr.restore().ok();
+        }
 
         // ---- selection highlight (multiplied, so text stays crisp) ----
         let rects = state

@@ -19,6 +19,7 @@ use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 
 use crate::page::PageRef;
+use crate::redact::Redaction;
 use crate::render::device_scale;
 use crate::rotation::Rotation;
 use crate::worker::{Bitmap, Pending, Poll, RenderRequest, Worker};
@@ -75,6 +76,8 @@ struct State {
     in_flight: RefCell<Option<ThumbJob>>,
     /// Rotated pages; the others are upright.
     rotations: RefCell<HashMap<PageRef, Rotation>>,
+    /// Areas to redact when saving, by page.
+    redactions: RefCell<HashMap<PageRef, Vec<Redaction>>>,
     cache: RefCell<HashMap<PageRef, Thumb>>,
     pending: RefCell<VecDeque<PageRef>>,
     /// Drawing areas currently bound to a page.
@@ -258,6 +261,27 @@ impl Sidebar {
         state.syncing.set(true);
         self.pages.splice(0, self.pages.n_items(), &labels);
         state.syncing.set(false);
+    }
+
+    /// Show `redactions` on the thumbnails.
+    pub fn set_redactions(&self, redactions: &[(PageRef, Redaction)]) {
+        let mut by_page: HashMap<PageRef, Vec<Redaction>> = HashMap::new();
+        for &(page, redaction) in redactions {
+            by_page.entry(page).or_default().push(redaction);
+        }
+        if *self.state.redactions.borrow() == by_page {
+            return;
+        }
+        self.state.redactions.replace(by_page);
+        for area in self
+            .state
+            .bound
+            .borrow()
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+        {
+            area.queue_draw();
+        }
     }
 
     /// Add a file imported into the document: file 1, 2, … in `PageRef`s.
@@ -537,6 +561,28 @@ fn draw_thumb(
             drop(cache);
             request_render(state, page);
         }
+    }
+
+    // Pending redactions, as they will look.
+    if let (Some(redactions), Some((pw, ph))) =
+        (state.redactions.borrow().get(&page), state.page_size(page))
+    {
+        let (rw, _) = rotation.size(pw, ph);
+        let f = w / rw;
+        cr.save().ok();
+        cr.scale(f, f);
+        cr.transform(rotation.matrix(pw, ph));
+        for redaction in redactions {
+            let [x1, y1, x2, y2] = redaction.rect;
+            let [r, g, b] = redaction.fill;
+            cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+            cr.set_source_rgb(r, g, b);
+            cr.fill_preserve().ok();
+            cr.set_source_rgb(0.85, 0.1, 0.1);
+            cr.set_line_width(1.0 / f);
+            cr.stroke().ok();
+        }
+        cr.restore().ok();
     }
 
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);

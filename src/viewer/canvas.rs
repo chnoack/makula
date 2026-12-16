@@ -70,19 +70,31 @@ impl Viewer {
         drag.connect_drag_begin(move |_, x, y| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.0.canvas.grab_focus();
-                viewer.begin_selection(x, y);
+                if viewer.0.state.borrow().redacting {
+                    viewer.begin_redaction(x, y);
+                } else {
+                    viewer.begin_selection(x, y);
+                }
             }
         });
         let weak = self.weak();
         drag.connect_drag_update(move |gesture, dx, dy| {
             if let (Some(viewer), Some((x, y))) = (Self::upgrade(&weak), gesture.start_point()) {
-                viewer.update_selection(x + dx, y + dy);
+                if viewer.0.state.borrow().redacting {
+                    viewer.update_redaction(x + dx, y + dy);
+                } else {
+                    viewer.update_selection(x + dx, y + dy);
+                }
             }
         });
         let weak = self.weak();
         drag.connect_drag_end(move |_, _, _| {
             if let Some(viewer) = Self::upgrade(&weak) {
-                viewer.end_selection();
+                if viewer.0.state.borrow().redacting {
+                    viewer.end_redaction();
+                } else {
+                    viewer.end_selection();
+                }
             }
         });
         canvas.add_controller(drag);
@@ -137,18 +149,22 @@ impl Viewer {
         });
         canvas.add_controller(pinch);
 
-        // I-beam cursor over the page.
+        // I-beam cursor over the page, cross-hair when redacting.
         let motion = gtk::EventControllerMotion::new();
         let weak = self.weak();
         motion.connect_motion(move |_, x, y| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.0.state.borrow_mut().pointer = Some((x, y));
                 let over_page = viewer.layout().is_some_and(|l| l.contains(x, y));
-                viewer.0.canvas.set_cursor_from_name(Some(if over_page {
-                    "text"
-                } else {
-                    "default"
-                }));
+                let redacting = viewer.0.state.borrow().redacting;
+                viewer
+                    .0
+                    .canvas
+                    .set_cursor_from_name(Some(match (over_page, redacting) {
+                        (true, true) => "crosshair",
+                        (true, false) => "text",
+                        (false, _) => "default",
+                    }));
             }
         });
         canvas.add_controller(motion);
@@ -193,7 +209,7 @@ impl Viewer {
     }
 
     /// Widget position → unrotated page point.
-    fn page_point(&self, layout: PageLayout, x: f64, y: f64) -> Option<(f64, f64)> {
+    pub(super) fn page_point(&self, layout: PageLayout, x: f64, y: f64) -> Option<(f64, f64)> {
         let state = self.0.state.borrow();
         Some(state.doc.as_ref()?.to_page(layout.to_page(x, y)))
     }

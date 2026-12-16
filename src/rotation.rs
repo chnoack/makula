@@ -9,6 +9,12 @@ use gtk::cairo::Matrix;
 pub struct Rotation(u16);
 
 impl Rotation {
+    /// `degrees` clockwise, rounded to a quarter turn (a PDF's `/Rotate`).
+    pub fn from_degrees(degrees: i64) -> Self {
+        let quarters = (degrees as f64 / 90.0).round() as i64;
+        Self((quarters.rem_euclid(4) * 90) as u16)
+    }
+
     /// Rotated by a further 90°, clockwise or counter-clockwise.
     pub fn turned(self, clockwise: bool) -> Self {
         Self((self.0 + if clockwise { 90 } else { 270 }) % 360)
