@@ -396,7 +396,10 @@ impl Viewer {
             Command::Save => self.save(|_, _| {}),
             Command::SaveAs => self.save_as(),
             Command::Help => dialogs::show_help(&self.0.window),
-            Command::About => dialogs::show_about(&self.0.window),
+            Command::About => {
+                let info = self.0.state.borrow().doc.as_ref().map(OpenDocument::info);
+                dialogs::show_info(&self.0.window, info);
+            }
             Command::Quit => {
                 // Close every window; each one asks about unsaved changes
                 // and the application exits when the last one is gone.

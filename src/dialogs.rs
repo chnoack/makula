@@ -1,8 +1,10 @@
-//! The help (`?`) and about (`i`) modals.
+//! The help (`?`) and info (`i`) modals.
 //!
 //! The help dialog's keyboard section is generated entirely from
 //! `commands::COMMANDS`, so it always matches the real bindings; only the
-//! mouse section below is written out by hand.
+//! mouse section below is written out by hand. The info dialog shows the
+//! app itself (name, icon, version), the open document's properties, and
+//! the usual about details (license, links) that don't fit alongside them.
 
 use adw::prelude::*;
 
@@ -78,19 +80,134 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>) {
     dialog.present(Some(parent));
 }
 
-/// Show the standard libadwaita "About Makula" dialog.
-pub fn show_about(parent: &impl IsA<gtk::Widget>) {
-    let about = adw::AboutDialog::builder()
-        .application_name(crate::APP_NAME)
-        .application_icon(crate::APP_ID)
-        .version(crate::VERSION)
-        .comments("A clean, native PDF previewer for Linux.\nBuilt with Rust, GTK 4, libadwaita and Poppler.")
-        .developer_name("chnoack")
-        .copyright(crate::COPYRIGHT)
-        .license_type(gtk::License::MitX11)
-        .website(crate::REPOSITORY)
-        .issue_url(format!("{}/issues", crate::REPOSITORY))
+/// Facts about the open document, shown in the info dialog's "Document"
+/// section; `None` there when no document is open.
+pub struct DocumentInfo {
+    pub name: String,
+    /// The folder it's in (or its URI, for a non-local file).
+    pub location: String,
+    /// `None` if its size could not be read.
+    pub size: Option<u64>,
+    pub pages: i32,
+    pub encrypted: bool,
+    pub signed: bool,
+}
+
+/// A row with a value label on the trailing side.
+fn value_row(title: &str, value: &str) -> adw::ActionRow {
+    let value = gtk::Label::builder()
+        .label(value)
+        .css_classes(["dim-label"])
+        .valign(gtk::Align::Center)
         .build();
-    about.add_link("Source Code (GitHub)", crate::REPOSITORY);
-    about.present(Some(parent));
+    let row = adw::ActionRow::builder().title(title).build();
+    row.add_suffix(&value);
+    row
+}
+
+/// A row whose value is a clickable link.
+fn link_row(title: &str, url: &str) -> adw::ActionRow {
+    let link = gtk::Label::builder()
+        .use_markup(true)
+        .label(format!("<a href=\"{url}\">{url}</a>"))
+        .valign(gtk::Align::Center)
+        .build();
+    let row = adw::ActionRow::builder().title(title).build();
+    row.add_suffix(&link);
+    row
+}
+
+/// `bytes`, human-readable (KB/MB/GB, 1000-based like Finder/Nautilus).
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 3] = ["KB", "MB", "GB"];
+    if bytes < 1000 {
+        return format!("{bytes} bytes");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// Show the "Info" dialog: the app's name, icon and version; the open
+/// document's properties, if any; and the usual about details (license,
+/// links).
+pub fn show_info(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>) {
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+
+    let header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .margin_top(24)
+        .margin_bottom(12)
+        .margin_start(24)
+        .margin_end(24)
+        .build();
+    let icon = gtk::Image::from_icon_name(crate::APP_ID);
+    icon.set_pixel_size(64);
+    let texts = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .valign(gtk::Align::Center)
+        .build();
+    let name = gtk::Label::builder()
+        .label(crate::APP_NAME)
+        .css_classes(["title-2"])
+        .xalign(0.0)
+        .build();
+    let version = gtk::Label::builder()
+        .label(format!("Version {}", crate::VERSION))
+        .css_classes(["dim-label"])
+        .xalign(0.0)
+        .build();
+    texts.append(&name);
+    texts.append(&version);
+    header.append(&icon);
+    header.append(&texts);
+    content.append(&header);
+
+    let page = adw::PreferencesPage::new();
+
+    if let Some(doc) = document {
+        let group = adw::PreferencesGroup::builder().title("Document").build();
+        group.add(&value_row("Name", &doc.name));
+        group.add(&value_row("Location", &doc.location));
+        let size = doc.size.map(human_size).unwrap_or_else(|| "—".to_owned());
+        group.add(&value_row("Size", &size));
+        group.add(&value_row("Pages", &doc.pages.to_string()));
+        group.add(&value_row("Encrypted", if doc.encrypted { "Yes" } else { "No" }));
+        group.add(&value_row("Signed", if doc.signed { "Yes" } else { "No" }));
+        page.add(&group);
+    }
+
+    let about = adw::PreferencesGroup::builder()
+        .title("About")
+        .description(
+            "A clean, native PDF previewer for Linux and macOS.\n\
+             Built with Rust, GTK 4, libadwaita and Poppler.",
+        )
+        .build();
+    about.add(&value_row("Developer", "chnoack"));
+    about.add(&value_row("License", "MIT"));
+    about.add(&value_row("Copyright", crate::COPYRIGHT));
+    about.add(&link_row("Website", crate::REPOSITORY));
+    about.add(&link_row("Issues", &format!("{}/issues", crate::REPOSITORY)));
+    page.add(&about);
+
+    content.append(&page);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&content));
+
+    let dialog = adw::Dialog::builder()
+        .title("Info")
+        .content_width(440)
+        .child(&toolbar)
+        .build();
+    dialog.present(Some(parent));
 }

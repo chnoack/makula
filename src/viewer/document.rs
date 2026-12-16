@@ -338,6 +338,38 @@ impl OpenDocument {
         !self.edits().is_empty()
     }
 
+    /// Facts about this document for the info dialog: its name, location,
+    /// size on disk, page count, and whether it is encrypted or signed.
+    /// Reads the file anew (cheaply: `lopdf`'s metadata-only loader) since
+    /// encryption is not something poppler reports once a file is open.
+    pub(super) fn info(&self) -> crate::dialogs::DocumentInfo {
+        let path = self.file.path();
+        let size = path
+            .as_deref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len());
+        let encrypted = path
+            .as_deref()
+            .and_then(|p| match self.password.as_deref() {
+                Some(password) => lopdf::Document::load_metadata_with_password(p, password).ok(),
+                None => lopdf::Document::load_metadata(p).ok(),
+            })
+            .is_some_and(|metadata| metadata.encrypted);
+        let location = path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| self.file.uri().to_string());
+        crate::dialogs::DocumentInfo {
+            name: self.name.clone(),
+            location,
+            size,
+            pages: self.n_pages(),
+            encrypted,
+            signed: self.document.n_signatures() > 0,
+        }
+    }
+
     /// Rotation of the current page.
     pub(super) fn rotation(&self) -> Rotation {
         self.rotation_of(self.current)

@@ -369,7 +369,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::About,
         action: "about",
         group: Group::Application,
-        description: "Show application information",
+        description: "Show app and document information",
         keys: &["i"],
         footer: Some(("i", "Info")),
     },
