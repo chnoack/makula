@@ -17,9 +17,5 @@ gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }
 lopdf = { version = "0.48", default-features = false }
 poppler = { version = "0.26", package = "poppler-rs", features = ["v25_10"] }
 
-[profile.release]
-lto = "thin"
-codegen-units = 1
-
 [dev-dependencies]
 cairo-rs = { version = "0.22", features = ["pdf"] }
