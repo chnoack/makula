@@ -7,7 +7,6 @@
 //! become null rather than copying that in as well.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
@@ -29,13 +28,8 @@ pub(super) fn copy_inserted_pages(
             .imports
             .get(file - 1)
             .ok_or("An inserted file is missing")?;
-        let name = import
-            .path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let bytes = fs::read(&import.path).map_err(|e| format!("Could not read “{name}”: {e}"))?;
-        let source = load(&bytes, import.password.as_deref())
+        let name = &import.name;
+        let source = load(&import.bytes, import.password.as_deref())
             .map_err(|e| format!("Could not read “{name}”: {e}"))?;
         let indices: Vec<usize> = pages.iter().map(|p| p.index.max(0) as usize).collect();
         let ids = copy_pages(doc, &source, &indices).map_err(|e| format!("“{name}”: {e}"))?;
@@ -1100,6 +1094,8 @@ fn array_mut<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use lopdf::{Stream, dictionary};
 

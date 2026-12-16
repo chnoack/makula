@@ -210,14 +210,9 @@ impl Viewer {
         }
     }
 
-    /// Insert the pages of `document`, opened from the local `file`, after
-    /// the chosen pages, and select them.
-    pub(super) fn insert_pages(
-        &self,
-        file: &gtk::gio::File,
-        password: Option<String>,
-        document: poppler::Document,
-    ) {
+    /// Insert the pages of `document`, opened from `source`, after the
+    /// chosen pages, and select them.
+    pub(super) fn insert_pages(&self, source: crate::save::Import, document: poppler::Document) {
         // Not while saving: the saved file replaces the document.
         if self.0.saving.get() {
             self.toast("Pages cannot be inserted while saving");
@@ -227,7 +222,7 @@ impl Viewer {
         let n = document.n_pages();
         let sidebar = &self.0.sidebar;
         let inserted = self.edit_pages(|doc| {
-            let start = doc.insert(file, password, document.clone(), gap)?;
+            let start = doc.insert(source, document.clone(), gap)?;
             // Numbered like `doc.imports`; known before its pages are shown.
             sidebar.add_file(document);
             Some(start)

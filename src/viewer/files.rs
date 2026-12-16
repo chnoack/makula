@@ -3,13 +3,14 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::Viewer;
-use super::document::{LoadError, OpenDocument, load_pdf};
+use super::document::{LoadError, OpenDocument, display_name, load_pdf_bytes, read_pdf};
 use crate::layout::Zoom;
 use crate::page::PageRef;
 use crate::save::{self, SaveError, Signatures};
@@ -627,23 +628,35 @@ impl Viewer {
     /// Ask for a PDF whose pages to insert after the chosen pages.
     pub(super) fn choose_pages_to_insert(&self) {
         self.choose_pdf("Insert Pages From", |viewer, file| {
-            viewer.insert_file(&file, None)
+            viewer.insert_file(&file)
         });
     }
 
     /// Insert the pages of `file` after the chosen pages, asking for its
-    /// password if it needs one.
-    fn insert_file(&self, file: &gio::File, password: Option<&str>) {
-        match load_pdf(file, password) {
-            // Saving reads the pages from the file again.
-            Ok(_) if file.path().is_none() => {
-                self.toast("Only pages of local files can be inserted")
+    /// password if it needs one. The file is read once: saving copies the
+    /// pages as they were shown, whatever happens to the file meanwhile.
+    fn insert_file(&self, file: &gio::File) {
+        match read_pdf(file) {
+            Ok(bytes) => self.insert_bytes(display_name(file), bytes, None),
+            Err(message) => self.toast(&message),
+        }
+    }
+
+    /// Insert the pages of the PDF `bytes`, read from the file `name`.
+    fn insert_bytes(&self, name: String, bytes: Arc<[u8]>, password: Option<&str>) {
+        match load_pdf_bytes(&name, &bytes, password) {
+            Ok(document) => {
+                let source = save::Import {
+                    name,
+                    bytes,
+                    password: password.map(str::to_owned),
+                };
+                self.insert_pages(source, document);
             }
-            Ok(document) => self.insert_pages(file, password.map(str::to_owned), document),
-            Err(LoadError::Encrypted { name }) => {
-                let file = file.clone();
-                self.ask_password(&name, password.is_some(), move |viewer, password| {
-                    viewer.insert_file(&file, Some(password));
+            Err(LoadError::Encrypted { .. }) => {
+                let heading = name.clone();
+                self.ask_password(&heading, password.is_some(), move |viewer, password| {
+                    viewer.insert_bytes(name, bytes, Some(password));
                 });
             }
             Err(LoadError::Failed(message)) => self.toast(&message),

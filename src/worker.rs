@@ -9,11 +9,11 @@
 //! Poppler objects never cross threads: requests are plain values, and the
 //! results come back as plain pixel buffers and rectangles.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use gtk::cairo;
+use gtk::{cairo, glib};
 
 use crate::page::PageRef;
 use crate::render::render_area;
@@ -58,7 +58,7 @@ enum Job {
     /// Open the next file: imported files are numbered from 1 in the order
     /// they are opened.
     Open {
-        uri: String,
+        bytes: Arc<[u8]>,
         password: Option<String>,
     },
     Render(RenderRequest, mpsc::Sender<Option<Bitmap>>),
@@ -94,8 +94,11 @@ impl Worker {
                 for job in queue {
                     // A dropped reply means nobody waits for the result any more.
                     match job {
-                        Job::Open { uri, password } => {
-                            files.push(open(&uri, password.as_deref()));
+                        Job::Open { bytes, password } => {
+                            let bytes = glib::Bytes::from_owned(bytes);
+                            let document =
+                                poppler::Document::from_bytes(&bytes, password.as_deref()).ok();
+                            files.push(document);
                         }
                         Job::Render(request, reply) => {
                             let bitmap =
@@ -118,9 +121,10 @@ impl Worker {
         Self { jobs }
     }
 
-    /// Open an imported file; it becomes file 1, 2, … in `PageRef`s.
-    pub fn open(&self, uri: String, password: Option<String>) {
-        let _ = self.jobs.send(Job::Open { uri, password });
+    /// Open an imported file, read into `bytes`; it becomes file 1, 2, …
+    /// in `PageRef`s.
+    pub fn open(&self, bytes: Arc<[u8]>, password: Option<String>) {
+        let _ = self.jobs.send(Job::Open { bytes, password });
     }
 
     pub fn render(&self, request: RenderRequest) -> Pending<Option<Bitmap>> {
@@ -232,7 +236,7 @@ mod tests {
         assert!(ready(worker.find(PageRef { file: 1, index: 0 }, "worker")).is_empty());
 
         // An imported file becomes file 1.
-        worker.open(uri, None);
+        worker.open(std::fs::read(&path).unwrap().into(), None);
         let imported = PageRef { file: 1, index: 0 };
         assert_eq!(ready(worker.find(imported, "hello")).len(), 1);
         std::fs::remove_file(&path).unwrap();

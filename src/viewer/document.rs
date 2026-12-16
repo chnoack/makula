@@ -1,9 +1,10 @@
 //! The open PDF: poppler document, current page and unsaved edits.
 
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gio, glib};
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::page::PageRef;
 use crate::rotation::Rotation;
@@ -38,7 +39,7 @@ pub(super) struct OpenDocument {
 /// A file pages were inserted from.
 pub(super) struct Imported {
     pub(super) document: poppler::Document,
-    /// Where to copy the pages from on saving.
+    /// What `document` was opened from, to copy the pages from on saving.
     pub(super) source: Import,
 }
 
@@ -61,15 +62,43 @@ pub(super) fn load_pdf(
     file: &gio::File,
     password: Option<&str>,
 ) -> Result<poppler::Document, LoadError> {
-    let name = display_name(file);
-    let document =
-        poppler::Document::from_gfile(file, password, gio::Cancellable::NONE).map_err(|e| {
-            if e.matches(poppler::Error::Encrypted) {
-                LoadError::Encrypted { name: name.clone() }
-            } else {
-                LoadError::Failed(format!("Could not open “{name}”: {}", e.message()))
+    let opened = poppler::Document::from_gfile(file, password, gio::Cancellable::NONE);
+    checked(&display_name(file), opened)
+}
+
+/// Read all of `file` into memory.
+pub(super) fn read_pdf(file: &gio::File) -> Result<Arc<[u8]>, String> {
+    let (bytes, _) = file
+        .load_contents(gio::Cancellable::NONE)
+        .map_err(|e| format!("Could not read “{}”: {}", display_name(file), e.message()))?;
+    Ok(Arc::from(bytes.as_slice()))
+}
+
+/// Open the PDF `bytes`, of the file `name`, with poppler; it must have at
+/// least one page.
+pub(super) fn load_pdf_bytes(
+    name: &str,
+    bytes: &Arc<[u8]>,
+    password: Option<&str>,
+) -> Result<poppler::Document, LoadError> {
+    let bytes = glib::Bytes::from_owned(bytes.clone());
+    checked(name, poppler::Document::from_bytes(&bytes, password))
+}
+
+/// `opened`, the document `name`, if it has pages.
+fn checked(
+    name: &str,
+    opened: Result<poppler::Document, glib::Error>,
+) -> Result<poppler::Document, LoadError> {
+    let document = opened.map_err(|e| {
+        if e.matches(poppler::Error::Encrypted) {
+            LoadError::Encrypted {
+                name: name.to_owned(),
             }
-        })?;
+        } else {
+            LoadError::Failed(format!("Could not open “{name}”: {}", e.message()))
+        }
+    })?;
     if document.n_pages() < 1 {
         return Err(LoadError::Failed(format!("“{name}” has no pages")));
     }
@@ -161,17 +190,15 @@ impl OpenDocument {
         Some(start)
     }
 
-    /// Insert every page of `document`, opened from the local `file` with
-    /// `password`, into the gap before position `gap`, and show the first
-    /// of them. Returns where they are now.
+    /// Insert every page of `document`, opened from `source`, into the gap
+    /// before position `gap`, and show the first of them. Returns where they
+    /// are now.
     pub(super) fn insert(
         &mut self,
-        file: &gio::File,
-        password: Option<String>,
+        source: Import,
         document: poppler::Document,
         gap: i32,
     ) -> Option<i32> {
-        let path = file.path()?;
         let number = self.imports.len() + 1;
         let pages: Vec<PageRef> = (0..document.n_pages())
             .map(|index| PageRef {
@@ -181,14 +208,11 @@ impl OpenDocument {
             .collect();
         let start = self.pages.insert(&pages, gap)?;
         // The workers number files in the order they open them, like
-        // `imports`.
-        let uri = file.uri().to_string();
-        self.view.open(uri.clone(), password.clone());
-        self.background.open(uri, password.clone());
-        self.imports.push(Imported {
-            document,
-            source: Import { path, password },
-        });
+        // `imports`, and from the same bytes.
+        let (bytes, password) = (&source.bytes, &source.password);
+        self.view.open(bytes.clone(), password.clone());
+        self.background.open(bytes.clone(), password.clone());
+        self.imports.push(Imported { document, source });
         self.show_position(start);
         Some(start)
     }
@@ -535,8 +559,9 @@ mod insert_tests {
 
     use gtk::gio;
 
-    use super::{OpenDocument, load_pdf};
+    use super::{OpenDocument, load_pdf_bytes};
     use crate::page::PageRef;
+    use crate::save::{self, Import, Signatures};
     use crate::worker::Poll;
 
     /// A PDF with one page per text, written to a temporary file.
@@ -562,17 +587,24 @@ mod insert_tests {
         let mut doc = OpenDocument::load(&gio::File::for_path(&own), None)
             .ok()
             .unwrap();
-        let file = gio::File::for_path(&other);
-        let document = load_pdf(&file, None).ok().unwrap();
+        let bytes = super::read_pdf(&gio::File::for_path(&other)).unwrap();
+        let document = load_pdf_bytes("other.pdf", &bytes, None).ok().unwrap();
+        // What was read is what counts: the file may go away.
+        std::fs::remove_file(&other).unwrap();
 
         assert!(!doc.is_edited());
-        assert_eq!(doc.insert(&file, None, document, 1), Some(1));
+        let source = Import {
+            name: "other.pdf".into(),
+            bytes,
+            password: None,
+        };
+        assert_eq!(doc.insert(source, document, 1), Some(1));
         assert_eq!(doc.n_pages(), 5);
         assert_eq!(doc.current, PageRef { file: 1, index: 0 });
         assert!(doc.page.text().unwrap().contains("gamma"));
         let edits = doc.edits();
         assert_eq!(edits.order.as_deref(), Some(doc.pages.as_slice()));
-        assert_eq!(edits.imports[0].path, other);
+        assert_eq!(edits.imports[0].name, "other.pdf");
         assert!(edits.deleted.is_empty() && doc.is_edited());
 
         // The workers number the imported file like the document does.
@@ -584,10 +616,16 @@ mod insert_tests {
             }
         }
 
+        // Saving copies them in from memory.
+        save::save(&own, &edits, None, Signatures::Keep).unwrap();
+        let uri = gtk::glib::filename_to_uri(&own, None).unwrap();
+        let saved = poppler::Document::from_file(&uri, None).unwrap();
+        assert_eq!(saved.n_pages(), 5);
+        assert!(saved.page(3).unwrap().text().unwrap().contains("epsilon"));
+
         assert!(doc.undo());
         assert_eq!(doc.current, PageRef::own(0));
         assert!(!doc.is_edited());
         let _ = std::fs::remove_file(own);
-        let _ = std::fs::remove_file(other);
     }
 }

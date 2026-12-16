@@ -77,12 +77,26 @@ impl From<&str> for SaveError {
     }
 }
 
-/// A PDF pages were inserted from.
-#[derive(Debug, Clone, PartialEq)]
+/// A PDF pages were inserted from, as it was read then: what is saved is
+/// what was shown, even if the file changed since.
+#[derive(Clone, PartialEq)]
 pub struct Import {
-    pub path: PathBuf,
+    /// The file's name, for messages.
+    pub name: String,
+    pub bytes: Arc<[u8]>,
     /// The password it was opened with, if it is encrypted.
     pub password: Option<String>,
+}
+
+/// Without the bytes, which could be many.
+impl std::fmt::Debug for Import {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Import")
+            .field("name", &self.name)
+            .field("bytes", &self.bytes.len())
+            .field("password", &self.password.as_ref().map(|_| "…"))
+            .finish()
+    }
 }
 
 impl Edits {
@@ -1201,7 +1215,8 @@ mod tests {
                     .collect(),
             ),
             imports: vec![Import {
-                path: source.to_owned(),
+                name: "source.pdf".into(),
+                bytes: fs::read(source).unwrap().into(),
                 password: password.map(str::to_owned),
             }],
             ..Edits::default()
