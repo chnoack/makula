@@ -25,6 +25,7 @@ pub enum Command {
     RotateAllRight,
     RotateAllLeft,
     DeletePage,
+    InsertPages,
     Undo,
     Search,
     SearchNext,
@@ -234,10 +235,18 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: None,
     },
     CommandInfo {
+        command: Command::InsertPages,
+        action: "insert-pages",
+        group: Group::Pages,
+        description: "Insert the pages of another PDF after the current page (or the selected thumbnails)",
+        keys: &["Insert"],
+        footer: None,
+    },
+    CommandInfo {
         command: Command::Undo,
         action: "undo",
         group: Group::Pages,
-        description: "Undo the last page deletion or move (until saved)",
+        description: "Undo the last page deletion, move or insertion (until saved)",
         keys: &["u", "Ctrl+Z"],
         footer: None,
     },
@@ -399,6 +408,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::R => Some(RotateAllRight),
         Key::L => Some(RotateAllLeft),
         Key::Delete | Key::KP_Delete => Some(DeletePage),
+        Key::Insert | Key::KP_Insert => Some(InsertPages),
         Key::u => Some(Undo),
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
@@ -488,6 +498,7 @@ mod tests {
         assert_eq!(for_key(Key::Right, none), Some(Command::ScrollRight));
         assert_eq!(for_key(Key::Delete, none), Some(Command::DeletePage));
         assert_eq!(for_key(Key::KP_Delete, none), Some(Command::DeletePage));
+        assert_eq!(for_key(Key::Insert, none), Some(Command::InsertPages));
         assert_eq!(for_key(Key::u, none), Some(Command::Undo));
         assert_eq!(for_key(Key::z, M::CONTROL_MASK), Some(Command::Undo));
     }
@@ -523,6 +534,7 @@ mod tests {
             Command::RotateAllRight,
             Command::RotateAllLeft,
             Command::DeletePage,
+            Command::InsertPages,
             Command::Undo,
             Command::Search,
             Command::SearchNext,

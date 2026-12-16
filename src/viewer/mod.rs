@@ -326,6 +326,7 @@ impl Viewer {
                 }
             }
             Command::DeletePage => self.delete_pages(),
+            Command::InsertPages => self.choose_pages_to_insert(),
             Command::Undo => self.undo(),
             Command::SelectDocument => self.set_selection(Selection::Document),
             // Esc closes the thumbnails first, then clears the selection.
@@ -509,6 +510,7 @@ impl Viewer {
             // Not while a file is being written: the result replaces the
             // document, and the file must not change underneath.
             Command::Open
+            | Command::InsertPages
             | Command::Save
             | Command::SaveAs
             | Command::RotatePageRight
@@ -678,6 +680,7 @@ fn context_menu_model() -> gio::Menu {
             ("Rotate Page Right", Command::RotatePageRight),
             ("Rotate All Pages Left", Command::RotateAllLeft),
             ("Rotate All Pages Right", Command::RotateAllRight),
+            ("Insert Pages From File…", Command::InsertPages),
         ],
         &[
             ("Save Changes", Command::Save),

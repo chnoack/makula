@@ -260,6 +260,11 @@ impl Sidebar {
         state.syncing.set(false);
     }
 
+    /// Add a file imported into the document: file 1, 2, … in `PageRef`s.
+    pub fn add_file(&self, document: poppler::Document) {
+        self.state.files.borrow_mut().push(document);
+    }
+
     /// Update page rotations; thumbnails of changed pages are re-rendered.
     pub fn set_rotations(&self, rotations: &HashMap<PageRef, Rotation>) {
         let changed: Vec<PageRef> = {

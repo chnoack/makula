@@ -210,7 +210,48 @@ impl Viewer {
         }
     }
 
-    /// Undo the last page deletion or move.
+    /// Insert the pages of `document`, opened from `uri`, after the chosen
+    /// pages, and select them.
+    pub(super) fn insert_pages(
+        &self,
+        uri: String,
+        password: Option<String>,
+        document: poppler::Document,
+    ) {
+        // Not while saving: the saved file replaces the document.
+        if self.0.saving.get() {
+            self.toast("Pages cannot be inserted while saving");
+            return;
+        }
+        let gap = self.chosen_pages().into_iter().max().map_or(0, |p| p + 1);
+        let n = document.n_pages();
+        let sidebar = &self.0.sidebar;
+        let inserted = self.edit_pages(|doc| {
+            let start = doc.insert(uri, password, document.clone(), gap)?;
+            // Numbered like `doc.imports`; known before its pages are shown.
+            sidebar.add_file(document);
+            Some(start)
+        });
+        let Some(start) = inserted else {
+            return;
+        };
+        self.0.sidebar.select_range(start as u32, n as u32);
+        self.update_view();
+
+        let title = match n {
+            1 => "1 page inserted".to_owned(),
+            n => format!("{n} pages inserted"),
+        };
+        let toast = adw::Toast::builder()
+            .title(title)
+            .button_label("_Undo")
+            .action_name("win.undo")
+            .timeout(5)
+            .build();
+        self.0.toasts.add_toast(toast);
+    }
+
+    /// Undo the last page deletion, move or insertion.
     pub(super) fn undo(&self) {
         if self.edit_pages(|doc| doc.undo().then_some(())).is_some() {
             self.update_view();

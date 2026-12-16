@@ -9,7 +9,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::Viewer;
-use super::document::{LoadError, OpenDocument};
+use super::document::{LoadError, OpenDocument, load_pdf};
 use crate::layout::Zoom;
 use crate::page::PageRef;
 use crate::save;
@@ -51,14 +51,19 @@ impl Viewer {
                 self.0.canvas.grab_focus();
             }
             Err(LoadError::Encrypted { name }) => {
-                self.ask_password(file, &name, password.is_some())
+                let file = file.clone();
+                self.ask_password(&name, password.is_some(), move |viewer, password| {
+                    viewer.open_with_password(&file, Some(password));
+                });
             }
             Err(LoadError::Failed(message)) => self.toast(&message),
         }
     }
 
-    /// Ask for the password of an encrypted PDF, then open it with it.
-    fn ask_password(&self, file: &gio::File, name: &str, retry: bool) {
+    /// Ask for the password of the encrypted PDF `name`, then call `then`
+    /// with it (not if the dialog is cancelled). `retry`: the last one was
+    /// wrong.
+    fn ask_password(&self, name: &str, retry: bool, then: impl FnOnce(&Self, &str) + 'static) {
         let entry = gtk::PasswordEntry::builder()
             .show_peek_icon(true)
             .activates_default(true)
@@ -79,7 +84,6 @@ impl Viewer {
         dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
 
         let weak = self.weak();
-        let file = file.clone();
         let password = entry.clone();
         dialog.choose(
             Some(&self.0.window),
@@ -88,16 +92,35 @@ impl Viewer {
                 if response == "open"
                     && let Some(viewer) = Self::upgrade(&weak)
                 {
-                    viewer.open_with_password(&file, Some(&password.text()));
+                    then(&viewer, &password.text());
                 }
             },
         );
         entry.grab_focus();
     }
 
+    /// Whether the document shows inserted pages, which cannot be saved yet;
+    /// says so if it does.
+    fn refuse_inserted_pages(&self) -> bool {
+        let refuse = self
+            .0
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .is_some_and(OpenDocument::shows_imported_pages);
+        if refuse {
+            self.toast("Documents with inserted pages cannot be saved yet");
+        }
+        refuse
+    }
+
     /// Write unsaved changes into the PDF (nothing if there are none), then
     /// call `then` with whether there are no unsaved changes left.
     pub(super) fn save(&self, then: impl FnOnce(&Self, bool) + 'static) {
+        if self.refuse_inserted_pages() {
+            return then(self, false);
+        }
         let (file, name, edits, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
@@ -223,6 +246,9 @@ impl Viewer {
 
     /// Ask for a name, folder and optional password, then save there.
     pub(super) fn save_as(&self) {
+        if self.refuse_inserted_pages() {
+            return;
+        }
         let (file, name, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
@@ -503,7 +529,7 @@ impl Viewer {
             .unwrap_or_default();
         let dialog = adw::AlertDialog::builder()
             .heading(format!("Save changes to “{name}”?"))
-            .body("Your page rotations will be lost if you don’t save them.")
+            .body("Your changes to its pages will be lost if you don’t save them.")
             .close_response("cancel")
             .default_response("save")
             .build();
@@ -543,6 +569,36 @@ impl Viewer {
     }
 
     pub(super) fn choose_file(&self) {
+        self.choose_pdf("Open PDF", |viewer, file| viewer.open(&file));
+    }
+
+    /// Ask for a PDF whose pages to insert after the chosen pages.
+    pub(super) fn choose_pages_to_insert(&self) {
+        self.choose_pdf("Insert Pages From", |viewer, file| {
+            viewer.insert_file(&file, None)
+        });
+    }
+
+    /// Insert the pages of `file` after the chosen pages, asking for its
+    /// password if it needs one.
+    fn insert_file(&self, file: &gio::File, password: Option<&str>) {
+        match load_pdf(file, password) {
+            Ok(document) => {
+                let uri = file.uri().to_string();
+                self.insert_pages(uri, password.map(str::to_owned), document);
+            }
+            Err(LoadError::Encrypted { name }) => {
+                let file = file.clone();
+                self.ask_password(&name, password.is_some(), move |viewer, password| {
+                    viewer.insert_file(&file, Some(password));
+                });
+            }
+            Err(LoadError::Failed(message)) => self.toast(&message),
+        }
+    }
+
+    /// Ask for a PDF file, then call `then` with it.
+    fn choose_pdf(&self, title: &str, then: impl FnOnce(&Self, gio::File) + 'static) {
         let filter = gtk::FileFilter::new();
         filter.set_name(Some("PDF Documents"));
         filter.add_mime_type("application/pdf");
@@ -551,7 +607,7 @@ impl Viewer {
         filters.append(&filter);
 
         let dialog = gtk::FileDialog::builder()
-            .title("Open PDF")
+            .title(title)
             .modal(true)
             .filters(&filters)
             .default_filter(&filter)
@@ -563,7 +619,7 @@ impl Viewer {
             gio::Cancellable::NONE,
             move |result| {
                 if let (Some(viewer), Ok(file)) = (Self::upgrade(&weak), result) {
-                    viewer.open(&file);
+                    then(&viewer, file);
                 }
             },
         );

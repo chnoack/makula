@@ -42,20 +42,37 @@ pub(super) enum LoadError {
     Failed(String),
 }
 
+/// The name of `file` to show the user.
+pub(super) fn display_name(file: &gio::File) -> String {
+    file.path()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| file.uri().to_string())
+}
+
+/// Open `file` with poppler; it must have at least one page.
+pub(super) fn load_pdf(
+    file: &gio::File,
+    password: Option<&str>,
+) -> Result<poppler::Document, LoadError> {
+    let name = display_name(file);
+    let document =
+        poppler::Document::from_gfile(file, password, gio::Cancellable::NONE).map_err(|e| {
+            if e.matches(poppler::Error::Encrypted) {
+                LoadError::Encrypted { name: name.clone() }
+            } else {
+                LoadError::Failed(format!("Could not open “{name}”: {}", e.message()))
+            }
+        })?;
+    if document.n_pages() < 1 {
+        return Err(LoadError::Failed(format!("“{name}” has no pages")));
+    }
+    Ok(document)
+}
+
 impl OpenDocument {
     pub(super) fn load(file: &gio::File, password: Option<&str>) -> Result<Self, LoadError> {
-        let name = file
-            .path()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| file.uri().to_string());
-        let document = poppler::Document::from_gfile(file, password, gio::Cancellable::NONE)
-            .map_err(|e| {
-                if e.matches(poppler::Error::Encrypted) {
-                    LoadError::Encrypted { name: name.clone() }
-                } else {
-                    LoadError::Failed(format!("Could not open “{name}”: {}", e.message()))
-                }
-            })?;
+        let name = display_name(file);
+        let document = load_pdf(file, password)?;
         let n_pages = document.n_pages();
         let page = document
             .page(0)
@@ -137,7 +154,38 @@ impl OpenDocument {
         Some(start)
     }
 
-    /// Undo the last deletion or move, and show the page it was about.
+    /// Insert every page of `document`, opened from `uri`, into the gap
+    /// before position `gap`, and show the first of them. Returns where they
+    /// are now.
+    pub(super) fn insert(
+        &mut self,
+        uri: String,
+        password: Option<String>,
+        document: poppler::Document,
+        gap: i32,
+    ) -> Option<i32> {
+        let file = self.imports.len() + 1;
+        let pages: Vec<PageRef> = (0..document.n_pages())
+            .map(|index| PageRef { file, index })
+            .collect();
+        let start = self.pages.insert(&pages, gap)?;
+        // The workers number files in the order they open them, like
+        // `imports`.
+        self.view.open(uri.clone(), password.clone());
+        self.background.open(uri, password);
+        self.imports.push(document);
+        self.show_position(start);
+        Some(start)
+    }
+
+    /// Whether pages of imported files are shown. Saving them is not
+    /// supported yet.
+    pub(super) fn shows_imported_pages(&self) -> bool {
+        self.pages.as_slice().iter().any(|p| p.file != 0)
+    }
+
+    /// Undo the last deletion, move or insertion, and show the page it was
+    /// about.
     pub(super) fn undo(&mut self) -> bool {
         let Some(page) = self.pages.undo() else {
             return false;
@@ -165,7 +213,7 @@ impl OpenDocument {
     }
 
     pub(super) fn is_edited(&self) -> bool {
-        !self.edits().is_empty()
+        !self.edits().is_empty() || self.shows_imported_pages()
     }
 
     /// Rotation of the current page.
@@ -270,6 +318,21 @@ impl PageOrder {
         }
         self.history
             .push((std::mem::replace(&mut self.shown, order), first));
+        Some(at as i32)
+    }
+
+    /// Insert `pages` into the gap before position `gap` (the length of the
+    /// list: at the end). Returns where the first of them is now; `None` if
+    /// there are none.
+    pub(super) fn insert(&mut self, pages: &[PageRef], gap: i32) -> Option<i32> {
+        if pages.is_empty() {
+            return None;
+        }
+        let at = (gap.max(0) as usize).min(self.shown.len());
+        // Undoing shows the page before the gap (after it, at the start).
+        let neighbour = self.shown[at.saturating_sub(1)];
+        self.history.push((self.shown.clone(), neighbour));
+        self.shown.splice(at..at, pages.iter().copied());
         Some(at as i32)
     }
 
@@ -415,6 +478,38 @@ mod tests {
     }
 
     #[test]
+    fn inserting_pages_of_another_file() {
+        let mut pages = PageOrder::new(3);
+        let imported = [PageRef { file: 1, index: 0 }, PageRef { file: 1, index: 1 }];
+        assert_eq!(pages.insert(&[], 1), None);
+        assert_eq!(pages.insert(&imported, 1), Some(1));
+        assert_eq!(
+            pages.as_slice(),
+            [
+                PageRef::own(0),
+                imported[0],
+                imported[1],
+                PageRef::own(1),
+                PageRef::own(2)
+            ]
+        );
+        // The document's own pages are neither deleted nor moved.
+        assert_eq!(pages.deleted(3), Vec::<usize>::new());
+        assert_eq!(pages.order(), None);
+        // Imported pages move and delete like any other.
+        assert_eq!(pages.move_pages(&[2], 5), Some(4));
+        assert!(pages.delete(&[1]));
+        assert_eq!(shown(&pages), [0, 1, 2, 1]);
+        assert_eq!(pages.undo(), Some(imported[0]));
+        assert_eq!(pages.undo(), Some(imported[1]));
+        assert_eq!(pages.undo(), own(0));
+        assert_eq!(shown(&pages), [0, 1, 2]);
+        // At the start and past the end.
+        assert_eq!(pages.insert(&imported, 0), Some(0));
+        assert_eq!(pages.insert(&imported, 99), Some(5));
+    }
+
+    #[test]
     fn deleted_and_moved_together() {
         let mut pages = PageOrder::new(4);
         pages.delete(&[0]);
@@ -422,5 +517,68 @@ mod tests {
         assert_eq!(shown(&pages), [3, 1, 2]);
         assert_eq!(pages.deleted(4), [0]);
         assert_eq!(pages.order(), Some(vec![3, 1, 2]));
+    }
+}
+
+#[cfg(test)]
+mod insert_tests {
+    use std::time::Duration;
+
+    use gtk::gio;
+    use gtk::prelude::*;
+
+    use super::{OpenDocument, load_pdf};
+    use crate::page::PageRef;
+    use crate::worker::Poll;
+
+    /// A PDF with one page per text, written to a temporary file.
+    fn pdf(name: &str, texts: &[&str]) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("makula-test-{}-{name}.pdf", std::process::id()));
+        let surface = cairo::PdfSurface::new(400.0, 300.0, &path).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        cr.set_font_size(20.0);
+        for text in texts {
+            cr.move_to(40.0, 60.0);
+            cr.show_text(text).unwrap();
+            cr.show_page().unwrap();
+        }
+        surface.finish();
+        path
+    }
+
+    #[test]
+    fn inserted_pages_are_shown_rendered_and_searched() {
+        let own = pdf("insert-own", &["alpha", "beta"]);
+        let other = pdf("insert-other", &["gamma", "delta", "epsilon"]);
+        let mut doc = OpenDocument::load(&gio::File::for_path(&own), None)
+            .ok()
+            .unwrap();
+        let file = gio::File::for_path(&other);
+        let document = load_pdf(&file, None).ok().unwrap();
+
+        assert!(!doc.is_edited());
+        assert_eq!(doc.insert(file.uri().into(), None, document, 1), Some(1));
+        assert_eq!(doc.n_pages(), 5);
+        assert_eq!(doc.current, PageRef { file: 1, index: 0 });
+        assert!(doc.page.text().unwrap().contains("gamma"));
+        assert!(doc.shows_imported_pages() && doc.is_edited());
+        // Only imported pages were added: no edits to the file itself.
+        assert!(doc.edits().is_empty());
+
+        // The workers number the imported file like the document does.
+        let third = doc.pages.get(3).unwrap();
+        for worker in [&doc.view, &doc.background] {
+            match worker.find(third, "epsilon").poll(Duration::from_secs(10)) {
+                Poll::Ready(matches) => assert_eq!(matches.len(), 1),
+                _ => panic!("no answer from the worker"),
+            }
+        }
+
+        assert!(doc.undo());
+        assert_eq!(doc.current, PageRef::own(0));
+        assert!(!doc.is_edited());
+        let _ = std::fs::remove_file(own);
+        let _ = std::fs::remove_file(other);
     }
 }
