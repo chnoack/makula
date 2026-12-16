@@ -345,7 +345,7 @@ mod pdf_tests {
     fn rectangles_are_right_on_pages_rotated_in_the_file() {
         let path = sample_pdf("rotated");
         let edits = crate::save::Edits {
-            rotations: vec![(0, 90)],
+            rotations: vec![(crate::page::PageRef::own(0), 90)],
             ..Default::default()
         };
         crate::save::save(&path, &edits, None).unwrap();

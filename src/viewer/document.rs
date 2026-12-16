@@ -3,11 +3,11 @@
 use adw::prelude::*;
 use gtk::gio;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::page::PageRef;
 use crate::rotation::Rotation;
-use crate::save::Edits;
+use crate::save::{Edits, Import};
 use crate::worker::Worker;
 
 pub(super) struct OpenDocument {
@@ -15,7 +15,7 @@ pub(super) struct OpenDocument {
     pub(super) document: poppler::Document,
     /// Files whose pages were imported into the document: file 1, 2, … in
     /// `PageRef`s.
-    pub(super) imports: Vec<poppler::Document>,
+    pub(super) imports: Vec<Imported>,
     pub(super) name: String,
     /// The pages shown, in order: deleted and moved pages until saved.
     pub(super) pages: PageOrder,
@@ -33,6 +33,13 @@ pub(super) struct OpenDocument {
     pub(super) view: Worker,
     /// Renders thumbnails and searches, so neither holds up the page.
     pub(super) background: Worker,
+}
+
+/// A file pages were inserted from.
+pub(super) struct Imported {
+    pub(super) document: poppler::Document,
+    /// Where to copy the pages from on saving.
+    pub(super) source: Import,
 }
 
 pub(super) enum LoadError {
@@ -108,7 +115,7 @@ impl OpenDocument {
     pub(super) fn file(&self, file: usize) -> Option<&poppler::Document> {
         match file {
             0 => Some(&self.document),
-            n => self.imports.get(n - 1),
+            n => self.imports.get(n - 1).map(|i| &i.document),
         }
     }
 
@@ -154,34 +161,36 @@ impl OpenDocument {
         Some(start)
     }
 
-    /// Insert every page of `document`, opened from `uri`, into the gap
-    /// before position `gap`, and show the first of them. Returns where they
-    /// are now.
+    /// Insert every page of `document`, opened from the local `file` with
+    /// `password`, into the gap before position `gap`, and show the first
+    /// of them. Returns where they are now.
     pub(super) fn insert(
         &mut self,
-        uri: String,
+        file: &gio::File,
         password: Option<String>,
         document: poppler::Document,
         gap: i32,
     ) -> Option<i32> {
-        let file = self.imports.len() + 1;
+        let path = file.path()?;
+        let number = self.imports.len() + 1;
         let pages: Vec<PageRef> = (0..document.n_pages())
-            .map(|index| PageRef { file, index })
+            .map(|index| PageRef {
+                file: number,
+                index,
+            })
             .collect();
         let start = self.pages.insert(&pages, gap)?;
         // The workers number files in the order they open them, like
         // `imports`.
+        let uri = file.uri().to_string();
         self.view.open(uri.clone(), password.clone());
-        self.background.open(uri, password);
-        self.imports.push(document);
+        self.background.open(uri, password.clone());
+        self.imports.push(Imported {
+            document,
+            source: Import { path, password },
+        });
         self.show_position(start);
         Some(start)
-    }
-
-    /// Whether pages of imported files are shown. Saving them is not
-    /// supported yet.
-    pub(super) fn shows_imported_pages(&self) -> bool {
-        self.pages.as_slice().iter().any(|p| p.file != 0)
     }
 
     /// Undo the last deletion, move or insertion, and show the page it was
@@ -194,26 +203,26 @@ impl OpenDocument {
         true
     }
 
-    /// Unsaved changes to the document's own pages, for `save`.
+    /// Unsaved changes, for `save`.
     pub(super) fn edits(&self) -> Edits {
-        let deleted = self.pages.deleted(self.document.n_pages());
-        let mut rotations: Vec<(usize, u16)> = self
+        let shown: HashSet<PageRef> = self.pages.as_slice().iter().copied().collect();
+        let mut rotations: Vec<(PageRef, u16)> = self
             .rotations
             .iter()
-            .filter(|(page, r)| page.file == 0 && r.degrees() != 0)
-            .map(|(page, r)| (page.index as usize, r.degrees()))
-            .filter(|(i, _)| deleted.binary_search(i).is_err())
+            .filter(|(page, r)| r.degrees() != 0 && shown.contains(page))
+            .map(|(&page, r)| (page, r.degrees()))
             .collect();
         rotations.sort_unstable();
         Edits {
             rotations,
-            deleted,
+            deleted: self.pages.deleted(self.document.n_pages()),
             order: self.pages.order(),
+            imports: self.imports.iter().map(|i| i.source.clone()).collect(),
         }
     }
 
     pub(super) fn is_edited(&self) -> bool {
-        !self.edits().is_empty() || self.shows_imported_pages()
+        !self.edits().is_empty()
     }
 
     /// Rotation of the current page.
@@ -371,12 +380,12 @@ impl PageOrder {
         (0..shown.len()).filter(|&i| !shown[i]).collect()
     }
 
-    /// The new order of the document's own pages shown, if it differs from
-    /// the file's.
-    pub(super) fn order(&self) -> Option<Vec<usize>> {
-        let own: Vec<usize> = self.own().collect();
-        let moved = own.windows(2).any(|w| w[0] > w[1]);
-        moved.then_some(own)
+    /// The pages shown, if they are not just the document's own pages in
+    /// their order (some deleted, perhaps).
+    pub(super) fn order(&self) -> Option<Vec<PageRef>> {
+        let inserted = self.shown.iter().any(|p| p.file != 0);
+        let moved = self.shown.windows(2).any(|w| w[0] > w[1]);
+        (inserted || moved).then(|| self.shown.clone())
     }
 
     /// The document's own pages shown, in order, as indices into its file.
@@ -443,7 +452,7 @@ mod tests {
         assert_eq!(pages.move_pages(&[0], 4), Some(3));
         assert_eq!(shown(&pages), [1, 2, 3, 0]);
         assert_eq!(pages.position_of(PageRef::own(0)), Some(3));
-        assert_eq!(pages.order(), Some(vec![1, 2, 3, 0]));
+        assert_eq!(pages.order().as_deref(), Some(pages.as_slice()));
         // Up, into the gap before the first page.
         assert_eq!(pages.move_pages(&[2], 0), Some(0));
         assert_eq!(shown(&pages), [3, 1, 2, 0]);
@@ -493,9 +502,9 @@ mod tests {
                 PageRef::own(2)
             ]
         );
-        // The document's own pages are neither deleted nor moved.
+        // The document's own pages are not deleted, but the file changes.
         assert_eq!(pages.deleted(3), Vec::<usize>::new());
-        assert_eq!(pages.order(), None);
+        assert_eq!(pages.order().as_deref(), Some(pages.as_slice()));
         // Imported pages move and delete like any other.
         assert_eq!(pages.move_pages(&[2], 5), Some(4));
         assert!(pages.delete(&[1]));
@@ -516,7 +525,7 @@ mod tests {
         pages.move_pages(&[2], 0);
         assert_eq!(shown(&pages), [3, 1, 2]);
         assert_eq!(pages.deleted(4), [0]);
-        assert_eq!(pages.order(), Some(vec![3, 1, 2]));
+        assert_eq!(pages.order().as_deref(), Some(pages.as_slice()));
     }
 }
 
@@ -525,7 +534,6 @@ mod insert_tests {
     use std::time::Duration;
 
     use gtk::gio;
-    use gtk::prelude::*;
 
     use super::{OpenDocument, load_pdf};
     use crate::page::PageRef;
@@ -558,13 +566,14 @@ mod insert_tests {
         let document = load_pdf(&file, None).ok().unwrap();
 
         assert!(!doc.is_edited());
-        assert_eq!(doc.insert(file.uri().into(), None, document, 1), Some(1));
+        assert_eq!(doc.insert(&file, None, document, 1), Some(1));
         assert_eq!(doc.n_pages(), 5);
         assert_eq!(doc.current, PageRef { file: 1, index: 0 });
         assert!(doc.page.text().unwrap().contains("gamma"));
-        assert!(doc.shows_imported_pages() && doc.is_edited());
-        // Only imported pages were added: no edits to the file itself.
-        assert!(doc.edits().is_empty());
+        let edits = doc.edits();
+        assert_eq!(edits.order.as_deref(), Some(doc.pages.as_slice()));
+        assert_eq!(edits.imports[0].path, other);
+        assert!(edits.deleted.is_empty() && doc.is_edited());
 
         // The workers number the imported file like the document does.
         let third = doc.pages.get(3).unwrap();

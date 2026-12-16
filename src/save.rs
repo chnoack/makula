@@ -5,12 +5,14 @@
 //! original bytes are kept as they are and only the modified page objects are
 //! added at the end. Deleting pages, and Save As with a change of encryption,
 //! rewrite the whole file instead, so deleted pages are really gone and not
-//! just hidden behind an update. Either way the result is written to a temporary file next to
+//! just hidden behind an update. So does inserting the pages of other PDFs:
+//! they are copied in with everything they use (contents, fonts, images,
+//! annotations). Either way the result is written to a temporary file next to
 //! the target, which then atomically replaces it, so a failed save never
 //! leaves a broken PDF behind.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, Permissions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,16 +24,29 @@ use lopdf::{
     Object, ObjectId,
 };
 
-/// Unsaved changes to a document. Page indices count from 0 and refer to
-/// the file as it is on disk.
+use crate::page::PageRef;
+
+/// Unsaved changes to a document. Pages of file 0 are the document's own,
+/// as it is on disk; the others come from `imports`.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Edits {
-    /// `(page index, degrees clockwise)`; pages with 0° are skipped.
-    pub rotations: Vec<(usize, u16)>,
-    /// Pages to remove.
+    /// `(page, degrees clockwise)`; pages with 0° are skipped.
+    pub rotations: Vec<(PageRef, u16)>,
+    /// Pages of the document's own file to remove, as indices.
     pub deleted: Vec<usize>,
-    /// The new order of the pages that are kept, if it changed.
-    pub order: Option<Vec<usize>>,
+    /// The pages the saved file has, in order, if they are not just the
+    /// document's own pages that are kept, in their order.
+    pub order: Option<Vec<PageRef>>,
+    /// Files pages were inserted from: file 1, 2, … of the `PageRef`s.
+    pub imports: Vec<Import>,
+}
+
+/// A PDF pages were inserted from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    pub path: PathBuf,
+    /// The password it was opened with, if it is encrypted.
+    pub password: Option<String>,
 }
 
 impl Edits {
@@ -39,6 +54,16 @@ impl Edits {
         self.deleted.is_empty()
             && self.order.is_none()
             && self.rotations.iter().all(|(_, d)| d % 360 == 0)
+    }
+
+    /// Whether pages of other files are inserted.
+    fn inserts(&self) -> bool {
+        self.order.iter().flatten().any(|page| page.file != 0)
+    }
+
+    /// Whether the file has to be written anew, not just appended to.
+    fn rewrites(&self) -> bool {
+        !self.deleted.is_empty() || self.inserts()
     }
 }
 
@@ -84,15 +109,15 @@ pub fn save(path: &Path, edits: &Edits, password: Option<&str>) -> Result<(), St
     let permissions = permissions.ok_or("The file no longer exists")?;
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
     let previous = load(&bytes, password)?;
-    let bytes = if edits.deleted.is_empty() {
+    let bytes = if !edits.rewrites() {
         // The appended changes are encrypted like the rest of the file.
         incremental(bytes, previous, edits)?
     } else if previous.was_encrypted() {
         // Rewritten, the file needs its encryption anew. Without a password
         // (an owner-only protected file) that would drop its protection.
-        let password = password
-            .filter(|p| !p.is_empty())
-            .ok_or("Pages of this protected file can only be deleted in a copy (Save As)")?;
+        let password = password.filter(|p| !p.is_empty()).ok_or(
+            "Pages can only be deleted from or inserted into this protected file in a copy (Save As)",
+        )?;
         rewrite(previous, edits, Some(password))?
     } else {
         rewrite(previous, edits, None)?
@@ -120,7 +145,7 @@ pub fn save_as(
     let bytes = fs::read(source).map_err(|e| e.to_string())?;
     let document = load(&bytes, password)?;
 
-    let bytes = if encrypt.is_none() && !document.was_encrypted() && edits.deleted.is_empty() {
+    let bytes = if encrypt.is_none() && !document.was_encrypted() && !edits.rewrites() {
         // Plain to plain: keep the original bytes, as Save does.
         if edits.is_empty() {
             bytes
@@ -158,18 +183,190 @@ fn load(bytes: &[u8], password: Option<&str>) -> Result<Document, String> {
     Document::load_mem_with_options(bytes, options).map_err(|e| e.to_string())
 }
 
-/// The page objects of the pages `indices`.
-fn page_ids(doc: &Document, indices: &[usize]) -> Result<Vec<ObjectId>, String> {
-    let pages = doc.get_pages();
-    indices
+/// The page objects of the pages of `doc`, in order.
+fn page_ids(doc: &Document) -> Vec<ObjectId> {
+    doc.get_pages().into_values().collect()
+}
+
+/// The page objects of `PageRef`s: the document's own pages as it was
+/// loaded, and the pages copied in from other files.
+struct PageIds {
+    own: Vec<ObjectId>,
+    imported: HashMap<PageRef, ObjectId>,
+}
+
+impl PageIds {
+    fn get(&self, page: PageRef) -> Result<ObjectId, String> {
+        let id = match page.file {
+            0 => usize::try_from(page.index)
+                .ok()
+                .and_then(|i| self.own.get(i))
+                .copied(),
+            _ => self.imported.get(&page).copied(),
+        };
+        id.ok_or_else(|| format!("Page {} not found", page.index + 1))
+    }
+
+    /// `edits.order` with page objects.
+    fn order(&self, edits: &Edits) -> Result<Option<Vec<ObjectId>>, String> {
+        edits
+            .order
+            .as_ref()
+            .map(|order| order.iter().map(|&p| self.get(p)).collect())
+            .transpose()
+    }
+
+    /// `edits.rotations` with page objects.
+    fn rotations(&self, edits: &Edits) -> Result<Vec<(ObjectId, u16)>, String> {
+        edits
+            .rotations
+            .iter()
+            .map(|&(p, degrees)| Ok((self.get(p)?, degrees)))
+            .collect()
+    }
+}
+
+/// Copy the pages `indices` of `source` into `doc`, with everything they
+/// use. Returns their new page objects, in order. The pages lose their
+/// place in the page tree of `source`: they get what they inherited from it
+/// themselves, and references to other pages of `source` (a link to a page
+/// that was not inserted, say) become null rather than copying those in.
+fn copy_pages(
+    doc: &mut Document,
+    source: &Document,
+    indices: &[usize],
+) -> Result<Vec<ObjectId>, String> {
+    let pages = page_ids(source);
+    let wanted: Vec<ObjectId> = indices
         .iter()
-        .map(|&index| {
+        .map(|&i| {
             pages
-                .get(&(index as u32 + 1))
+                .get(i)
                 .copied()
-                .ok_or_else(|| format!("Page {} not found", index + 1))
+                .ok_or_else(|| format!("Page {} not found", i + 1))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+
+    struct Copier<'a> {
+        source: &'a Document,
+        /// Objects of `source` → their copies.
+        copies: BTreeMap<ObjectId, ObjectId>,
+        /// Copies yet to be filled in.
+        queue: Vec<(ObjectId, ObjectId)>,
+    }
+    impl Copier<'_> {
+        /// Point the references in `object` at copies, made as needed.
+        fn relink(&mut self, doc: &mut Document, object: &mut Object) {
+            match object {
+                Object::Reference(id) => {
+                    *object = match self.copies.get(id) {
+                        Some(&copy) => Object::Reference(copy),
+                        None if self.is_page_tree(*id) => Object::Null,
+                        None if !self.source.objects.contains_key(id) => Object::Null,
+                        None => {
+                            let copy = doc.new_object_id();
+                            self.copies.insert(*id, copy);
+                            self.queue.push((*id, copy));
+                            Object::Reference(copy)
+                        }
+                    }
+                }
+                Object::Array(items) => {
+                    for item in items {
+                        self.relink(doc, item);
+                    }
+                }
+                Object::Dictionary(dict) => {
+                    for (_, value) in dict.iter_mut() {
+                        self.relink(doc, value);
+                    }
+                }
+                Object::Stream(stream) => {
+                    for (_, value) in stream.dict.iter_mut() {
+                        self.relink(doc, value);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        /// A page or page tree node of `source`.
+        fn is_page_tree(&self, id: ObjectId) -> bool {
+            self.source
+                .get_dictionary(id)
+                .is_ok_and(|d| d.has_type(b"Page") || d.has_type(b"Pages"))
+        }
+    }
+
+    let mut copier = Copier {
+        source,
+        copies: BTreeMap::new(),
+        queue: Vec::new(),
+    };
+    let copies: Vec<ObjectId> = wanted
+        .iter()
+        .map(|&id| {
+            let copy = doc.new_object_id();
+            copier.copies.insert(id, copy);
+            copy
+        })
+        .collect();
+    for (&id, &copy) in wanted.iter().zip(&copies) {
+        let mut page = source
+            .get_dictionary(id)
+            .map_err(|e| e.to_string())?
+            .clone();
+        for key in INHERITABLE {
+            if !page.has(key.as_bytes())
+                && let Some(value) = inherited(source, id, key)
+            {
+                page.set(key, value.clone());
+            }
+        }
+        // Article beads and the structure tree stay behind with `source`.
+        for key in ["Parent", "B", "StructParents"] {
+            page.remove(key.as_bytes());
+        }
+        let mut page = Object::Dictionary(page);
+        copier.relink(doc, &mut page);
+        doc.objects.insert(copy, page);
+    }
+    while let Some((id, copy)) = copier.queue.pop() {
+        let mut object = source.get_object(id).map_err(|e| e.to_string())?.clone();
+        copier.relink(doc, &mut object);
+        doc.objects.insert(copy, object);
+    }
+    Ok(copies)
+}
+
+/// Copy the pages of other files that `edits` inserts into `doc`.
+fn copy_inserted_pages(
+    doc: &mut Document,
+    edits: &Edits,
+) -> Result<HashMap<PageRef, ObjectId>, String> {
+    let mut by_file: BTreeMap<usize, Vec<PageRef>> = BTreeMap::new();
+    for &page in edits.order.iter().flatten().filter(|p| p.file != 0) {
+        by_file.entry(page.file).or_default().push(page);
+    }
+    let mut copied = HashMap::new();
+    for (file, pages) in by_file {
+        let import = edits
+            .imports
+            .get(file - 1)
+            .ok_or("An inserted file is missing")?;
+        let name = import
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let bytes = fs::read(&import.path).map_err(|e| format!("Could not read “{name}”: {e}"))?;
+        let source = load(&bytes, import.password.as_deref())
+            .map_err(|e| format!("Could not read “{name}”: {e}"))?;
+        let indices: Vec<usize> = pages.iter().map(|p| p.index.max(0) as usize).collect();
+        let ids = copy_pages(doc, &source, &indices).map_err(|e| format!("“{name}”: {e}"))?;
+        copied.extend(pages.into_iter().zip(ids));
+    }
+    Ok(copied)
 }
 
 /// The page objects and page tree nodes changed by `rotations` (page
@@ -287,26 +484,15 @@ fn retarget_destinations(doc: &mut Document, deleted: &[usize]) {
     }
 }
 
-/// `edits.rotations` with page objects instead of page indices.
-fn rotation_ids(doc: &Document, edits: &Edits) -> Result<Vec<(ObjectId, u16)>, String> {
-    let indices: Vec<usize> = edits.rotations.iter().map(|&(i, _)| i).collect();
-    let ids = page_ids(doc, &indices)?;
-    Ok(ids
-        .into_iter()
-        .zip(edits.rotations.iter().map(|&(_, d)| d))
-        .collect())
-}
-
-/// Append rotations and a new page order (not deletions) to `bytes` as an
-/// incremental update.
+/// Append rotations and a new page order (not deletions or inserted pages)
+/// to `bytes` as an incremental update.
 fn incremental(bytes: Vec<u8>, previous: Document, edits: &Edits) -> Result<Vec<u8>, String> {
-    debug_assert!(edits.deleted.is_empty());
-    let order = edits
-        .order
-        .as_deref()
-        .map(|order| page_ids(&previous, order))
-        .transpose()?;
-    let rotations = rotation_ids(&previous, edits)?;
+    debug_assert!(!edits.rewrites());
+    let ids = PageIds {
+        own: page_ids(&previous),
+        imported: HashMap::new(),
+    };
+    let (order, rotations) = (ids.order(edits)?, ids.rotations(edits)?);
     let changed = changed_pages(&previous, &rotations, order.as_deref())?;
     let mut doc = IncrementalDocument::create_from(bytes, previous);
     for (id, dict) in changed {
@@ -320,12 +506,7 @@ fn incremental(bytes: Vec<u8>, previous: Document, edits: &Edits) -> Result<Vec<
 /// Write the whole (decrypted) document anew, optionally encrypted.
 fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Vec<u8>, String> {
     // Page indices refer to the document as loaded: resolve them first.
-    let order = edits
-        .order
-        .as_deref()
-        .map(|order| page_ids(&doc, order))
-        .transpose()?;
-    let rotations = rotation_ids(&doc, edits)?;
+    let own = page_ids(&doc);
     if !edits.deleted.is_empty() {
         let n_pages = doc.get_pages().len();
         if let Some(&page) = edits.deleted.iter().find(|&&i| i >= n_pages) {
@@ -339,6 +520,9 @@ fn rewrite(mut doc: Document, edits: &Edits, encrypt: Option<&str>) -> Result<Ve
         // Removes the pages and every other reference to them.
         doc.delete_pages(&numbers);
     }
+    let imported = copy_inserted_pages(&mut doc, edits)?;
+    let ids = PageIds { own, imported };
+    let (order, rotations) = (ids.order(edits)?, ids.rotations(edits)?);
     for (id, dict) in changed_pages(&doc, &rotations, order.as_deref())? {
         doc.objects.insert(id, Object::Dictionary(dict));
     }
@@ -439,7 +623,10 @@ mod tests {
 
     fn turn(rotations: &[(usize, u16)]) -> Edits {
         Edits {
-            rotations: rotations.to_vec(),
+            rotations: rotations
+                .iter()
+                .map(|&(i, d)| (PageRef::own(i as i32), d))
+                .collect(),
             ..Edits::default()
         }
     }
@@ -463,9 +650,13 @@ mod tests {
         }
     }
 
+    fn own(indices: &[usize]) -> Vec<PageRef> {
+        indices.iter().map(|&i| PageRef::own(i as i32)).collect()
+    }
+
     fn reorder(order: &[usize]) -> Edits {
         Edits {
-            order: Some(order.to_vec()),
+            order: Some(own(order)),
             ..Edits::default()
         }
     }
@@ -473,6 +664,11 @@ mod tests {
     /// A PDF whose pages inherit everything from a nested page tree: media
     /// box and rotation from the root, fonts from an intermediate node.
     fn nested_sample(name: &str) -> PathBuf {
+        nested_sample_with(name, ["one", "two", "three"])
+    }
+
+    /// `nested_sample` with other texts on its pages.
+    fn nested_sample_with(name: &str, texts: [&str; 3]) -> PathBuf {
         use lopdf::{Stream, dictionary};
         let mut doc = Document::with_version("1.5");
         let root = doc.new_object_id();
@@ -481,7 +677,7 @@ mod tests {
             "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
         });
         let mut kids = Vec::new();
-        for text in ["one", "two", "three"] {
+        for text in texts {
             let content = format!("BT /F1 24 Tf 40 60 Td ({text}) Tj ET");
             let content = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
             kids.push(Object::Reference(doc.add_object(dictionary! {
@@ -740,7 +936,7 @@ mod tests {
     fn deletes_pages_for_good() {
         let path = sample("delete");
         let mut edits = delete(&[1]);
-        edits.rotations = vec![(2, 90)];
+        edits.rotations = vec![(PageRef::own(2), 90)];
         save(&path, &edits, None).unwrap();
         assert_eq!(texts(&path, None), ["one", "three"]);
         assert_eq!(rotations(&path), vec![0, 90]);
@@ -818,7 +1014,7 @@ mod tests {
         let path = nested_sample("nested");
         assert_eq!(texts(&path, None), ["one", "two", "three"]);
         let mut edits = reorder(&[1, 2, 0]);
-        edits.rotations = vec![(2, 90)];
+        edits.rotations = vec![(PageRef::own(2), 90)];
         save(&path, &edits, None).unwrap();
         assert_eq!(texts(&path, None), ["two", "three", "one"]);
         // Media box and rotation came from the root, fonts from the
@@ -837,7 +1033,7 @@ mod tests {
         let path = nested_sample("reorder-delete");
         let edits = Edits {
             deleted: vec![1],
-            order: Some(vec![2, 0]),
+            order: Some(own(&[2, 0])),
             ..Edits::default()
         };
         save(&path, &edits, None).unwrap();
@@ -950,5 +1146,119 @@ mod tests {
         }
         assert_eq!(doc.objects[&(900, 0)], link);
         assert_eq!(doc.objects[&(901, 0)], kids);
+    }
+
+    /// Edits showing `pages` (file, index), with file 1 from `source`.
+    fn insert(pages: &[(usize, i32)], source: &Path, password: Option<&str>) -> Edits {
+        Edits {
+            order: Some(
+                pages
+                    .iter()
+                    .map(|&(file, index)| PageRef { file, index })
+                    .collect(),
+            ),
+            imports: vec![Import {
+                path: source.to_owned(),
+                password: password.map(str::to_owned),
+            }],
+            ..Edits::default()
+        }
+    }
+
+    fn count_type(doc: &Document, kind: &[u8]) -> usize {
+        doc.objects
+            .values()
+            .filter(|o| o.as_dict().is_ok_and(|d| d.has_type(kind)))
+            .count()
+    }
+
+    #[test]
+    fn inserts_pages_of_another_pdf() {
+        use lopdf::dictionary;
+        let path = sample("insert");
+        // Its pages inherit a rotation of 90°, the media box and the font.
+        let source = nested_sample_with("insert-source", ["four", "five", "six"]);
+        // Links from "four" to "six", and from "five" to "four".
+        {
+            let mut doc = Document::load(&source).unwrap();
+            let pages = page_ids(&doc);
+            for (from, to) in [(0, 2), (1, 0)] {
+                let link = doc.add_object(dictionary! {
+                    "Type" => "Annot", "Subtype" => "Link",
+                    "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                    "Dest" => vec![Object::Reference(pages[to]), "Fit".into()],
+                });
+                doc.get_dictionary_mut(pages[from])
+                    .unwrap()
+                    .set("Annots", vec![Object::Reference(link)]);
+            }
+            doc.save(&source).unwrap();
+        }
+
+        let mut edits = insert(&[(0, 0), (1, 1), (0, 1), (1, 0), (0, 2)], &source, None);
+        edits.rotations = vec![(PageRef { file: 1, index: 0 }, 90)];
+        save(&path, &edits, None).unwrap();
+        assert_eq!(texts(&path, None), ["one", "five", "two", "four", "three"]);
+        // "four" turned on top of the 90° it inherited.
+        assert_eq!(rotations(&path), vec![0, 90, 0, 180, 0]);
+        assert_eq!(poppler_sizes(&path)[1], (400.0, 300.0));
+        assert!(qpdf_check(&path));
+
+        let doc = Document::load(&path).unwrap();
+        // "six" did not come along, nor the page tree of `source`.
+        assert_eq!(count_type(&doc, b"Page"), 5);
+        assert_eq!(count_type(&doc, b"Pages"), 1);
+        let pages = page_ids(&doc);
+        let link_target = |page: ObjectId| {
+            let annots = doc.get_dictionary(page).unwrap().get(b"Annots").unwrap();
+            let link = annots.as_array().unwrap()[0].as_reference().unwrap();
+            let dest = doc.get_dictionary(link).unwrap().get(b"Dest").unwrap();
+            dest.as_array().unwrap()[0].clone()
+        };
+        assert_eq!(link_target(pages[1]), Object::Reference(pages[3]));
+        assert_eq!(link_target(pages[3]), Object::Null);
+
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&source).unwrap();
+    }
+
+    #[test]
+    fn inserts_pages_of_encrypted_pdfs_into_encrypted_ones() {
+        let plain = sample("insert-encrypted");
+        let plain_source = nested_sample_with("insert-encrypted-source", ["four", "five", "six"]);
+        let (Some(path), Some(source)) = (
+            encrypt(&plain, "secret", "owner", "256"),
+            encrypt(&plain_source, "other", "owner", "256"),
+        ) else {
+            eprintln!("qpdf not available, skipping");
+            return;
+        };
+        let pages = [(1, 2), (0, 0)];
+
+        // The inserted file needs its own password.
+        let before = fs::read(&path).unwrap();
+        assert!(save(&path, &insert(&pages, &source, None), Some("secret")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        // A file protected by an owner password only must be copied.
+        assert!(save(&path, &insert(&pages, &source, Some("other")), None).is_err());
+
+        save(
+            &path,
+            &insert(&pages, &source, Some("other")),
+            Some("secret"),
+        )
+        .unwrap();
+        assert!(poppler_open(&path, None).is_err());
+        assert_eq!(texts(&path, Some("secret")), ["six", "one"]);
+
+        // Save As can drop the encryption.
+        let copy = path.with_extension("copy.pdf");
+        let edits = insert(&[(0, 1), (1, 0)], &source, Some("other"));
+        save_as(&path, Some("secret"), &edits, &copy, None).unwrap();
+        assert_eq!(texts(&copy, None), ["one", "four"]);
+
+        for file in [plain, plain_source, path, source, copy] {
+            fs::remove_file(file).unwrap();
+        }
     }
 }

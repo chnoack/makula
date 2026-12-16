@@ -99,28 +99,9 @@ impl Viewer {
         entry.grab_focus();
     }
 
-    /// Whether the document shows inserted pages, which cannot be saved yet;
-    /// says so if it does.
-    fn refuse_inserted_pages(&self) -> bool {
-        let refuse = self
-            .0
-            .state
-            .borrow()
-            .doc
-            .as_ref()
-            .is_some_and(OpenDocument::shows_imported_pages);
-        if refuse {
-            self.toast("Documents with inserted pages cannot be saved yet");
-        }
-        refuse
-    }
-
     /// Write unsaved changes into the PDF (nothing if there are none), then
     /// call `then` with whether there are no unsaved changes left.
     pub(super) fn save(&self, then: impl FnOnce(&Self, bool) + 'static) {
-        if self.refuse_inserted_pages() {
-            return then(self, false);
-        }
         let (file, name, edits, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
@@ -246,9 +227,6 @@ impl Viewer {
 
     /// Ask for a name, folder and optional password, then save there.
     pub(super) fn save_as(&self) {
-        if self.refuse_inserted_pages() {
-            return;
-        }
         let (file, name, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
@@ -583,10 +561,11 @@ impl Viewer {
     /// password if it needs one.
     fn insert_file(&self, file: &gio::File, password: Option<&str>) {
         match load_pdf(file, password) {
-            Ok(document) => {
-                let uri = file.uri().to_string();
-                self.insert_pages(uri, password.map(str::to_owned), document);
+            // Saving reads the pages from the file again.
+            Ok(_) if file.path().is_none() => {
+                self.toast("Only pages of local files can be inserted")
             }
+            Ok(document) => self.insert_pages(file, password.map(str::to_owned), document),
             Err(LoadError::Encrypted { name }) => {
                 let file = file.clone();
                 self.ask_password(&name, password.is_some(), move |viewer, password| {

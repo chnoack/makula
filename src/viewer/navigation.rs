@@ -210,11 +210,11 @@ impl Viewer {
         }
     }
 
-    /// Insert the pages of `document`, opened from `uri`, after the chosen
-    /// pages, and select them.
+    /// Insert the pages of `document`, opened from the local `file`, after
+    /// the chosen pages, and select them.
     pub(super) fn insert_pages(
         &self,
-        uri: String,
+        file: &gtk::gio::File,
         password: Option<String>,
         document: poppler::Document,
     ) {
@@ -227,7 +227,7 @@ impl Viewer {
         let n = document.n_pages();
         let sidebar = &self.0.sidebar;
         let inserted = self.edit_pages(|doc| {
-            let start = doc.insert(uri, password, document.clone(), gap)?;
+            let start = doc.insert(file, password, document.clone(), gap)?;
             // Numbered like `doc.imports`; known before its pages are shown.
             sidebar.add_file(document);
             Some(start)
