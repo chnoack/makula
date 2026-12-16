@@ -2,8 +2,8 @@
 //! state and signal wiring that ties them to an open document. `canvas.rs`
 //! handles pointer input, `draw.rs` paints the page, `find.rs` drives the
 //! search bar, and the sibling modules not documented here (`document.rs`,
-//! `files.rs`, `navigation.rs`, `redact.rs`) hold the document model and the
-//! rest of the interaction logic.
+//! `files.rs`, `highlight.rs`, `navigation.rs`, `redact.rs`) hold the
+//! document model and the rest of the interaction logic.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -24,6 +24,7 @@ mod document;
 mod draw;
 mod files;
 mod find;
+mod highlight;
 mod navigation;
 mod redact;
 
@@ -390,6 +391,7 @@ impl Viewer {
             Command::SearchNext => self.search_step(true),
             Command::SearchPrev => self.search_step(false),
             Command::Copy => self.copy(),
+            Command::Highlight => self.highlight_selection(),
             Command::Open => self.choose_file(),
             Command::Save => self.save(|_, _| {}),
             Command::SaveAs => self.save_as(),
@@ -518,6 +520,11 @@ impl Viewer {
             .iter()
             .filter(|(page, _)| doc.pages.position_of(*page).is_some())
             .count();
+        let pending_highlights = doc
+            .highlights
+            .iter()
+            .filter(|(page, _)| doc.pages.position_of(*page).is_some())
+            .count();
         let status = match (search_status, &state.search) {
             _ if state.redacting => {
                 "Redact: drag over what to remove when saving · x or Esc to stop".to_owned()
@@ -528,6 +535,10 @@ impl Viewer {
             _ if state.selection.is_none() && pending > 0 => match pending {
                 1 => "1 area to redact when saving".to_owned(),
                 n => format!("{n} areas to redact when saving"),
+            },
+            _ if state.selection.is_none() && pending_highlights > 0 => match pending_highlights {
+                1 => "1 highlight to save".to_owned(),
+                n => format!("{n} highlights to save"),
             },
             _ => state.selection.describe(doc.pages.as_slice()),
         };
@@ -558,7 +569,7 @@ impl Viewer {
             Command::ZoomIn => scale < layout::MAX_SCALE,
             Command::ZoomOut => scale > layout::MIN_SCALE,
             Command::ZoomFit => state.zoom != Zoom::Fit,
-            Command::Copy => !state.selection.is_none(),
+            Command::Copy | Command::Highlight => !state.selection.is_none(),
             // Esc has something to close or clear.
             Command::ClearSelection => {
                 !state.selection.is_none()
@@ -728,7 +739,7 @@ fn search_bar() -> (gtk::SearchBar, gtk::SearchEntry, gtk::Label) {
 /// The page's right-click menu.
 fn context_menu_model() -> gio::Menu {
     let sections: [&[(&str, Command)]; 5] = [
-        &[("Copy", Command::Copy)],
+        &[("Copy", Command::Copy), ("Highlight", Command::Highlight)],
         &[
             ("Select Page", Command::SelectPage),
             ("Select All", Command::SelectDocument),

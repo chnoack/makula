@@ -25,6 +25,7 @@ use lopdf::{
     Object, ObjectId,
 };
 
+use crate::highlight::{self, Highlight};
 use crate::page::PageRef;
 use crate::redact::{self, Redaction};
 
@@ -46,6 +47,9 @@ pub struct Edits {
     pub imports: Vec<Import>,
     /// Areas to redact, by page: those pages are flattened.
     pub redactions: Vec<(PageRef, Vec<Redaction>)>,
+    /// Text to highlight in yellow, by page: appended, never rewriting what
+    /// is already there.
+    pub highlights: Vec<(PageRef, Vec<Highlight>)>,
 }
 
 /// What to do when writing would invalidate digital signatures of the
@@ -118,6 +122,7 @@ impl Edits {
         self.deleted.is_empty()
             && self.order.is_none()
             && self.redactions.is_empty()
+            && self.highlights.is_empty()
             && self.rotations.iter().all(|(_, d)| d % 360 == 0)
     }
 
@@ -503,9 +508,31 @@ fn incremental(bytes: Vec<u8>, previous: Document, edits: &Edits) -> Result<Vec<
     for (id, dict) in changed {
         doc.new_document.set_object(id, Object::Dictionary(dict));
     }
+    apply_highlights_incrementally(&mut doc, &ids, edits)?;
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// Append `edits.highlights` to `doc` as incremental updates: new content
+/// streams and `ExtGState`s, nothing existing touched. Geometry is read from
+/// the file as it was before this save, cloned so it can be read while `doc`
+/// is written to.
+fn apply_highlights_incrementally(
+    doc: &mut IncrementalDocument,
+    ids: &PageIds,
+    edits: &Edits,
+) -> Result<(), String> {
+    if edits.highlights.is_empty() {
+        return Ok(());
+    }
+    let geometry = doc.get_prev_documents().clone();
+    for (page, highlights) in &edits.highlights {
+        let id = ids.get(*page)?;
+        let size = highlight::page_size(&geometry, id);
+        highlight::apply_incremental(doc, &geometry, id, size, highlights)?;
+    }
+    Ok(())
 }
 
 /// Write the whole (decrypted) document anew, optionally encrypted.
@@ -535,6 +562,13 @@ fn rewrite(
     let imported = copy_inserted_pages(&mut doc, edits)?;
     let ids = PageIds { own, imported };
     let flattened = redact_pages(&mut doc, &ids, original, edits)?;
+    // Highlights overlay whatever a page's content now is (flattened or
+    // not), before its rotation (read below) changes.
+    for (page, highlights) in &edits.highlights {
+        let id = ids.get(*page)?;
+        let size = highlight::page_size(&doc, id);
+        highlight::apply_rewrite(&mut doc, id, size, highlights)?;
+    }
     // Rotations add to the page's own: after flattening, which keeps it.
     let (order, rotations) = (ids.order(edits)?, ids.rotations(edits)?);
     for (id, dict) in changed_pages(&doc, &rotations, order.as_deref())? {

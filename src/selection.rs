@@ -124,6 +124,16 @@ impl Selection {
             .collect()
     }
 
+    /// The boxes of the selected text on `page`, which is `at`, in poppler's
+    /// page coordinates (points, top-left origin): what a highlight placed
+    /// over this selection should cover.
+    pub fn highlight_boxes(&self, at: PageRef, page: &Page) -> Vec<[f64; 4]> {
+        self.highlight_rects(at, page, 1.0)
+            .into_iter()
+            .map(|(x, y, w, h)| [x, y, x + w, y + h])
+            .collect()
+    }
+
     /// The selected text, or `None` if nothing (or only whitespace) is
     /// selected. `pages` are the pages shown (deleted ones left out), and
     /// `lookup` finds them.
@@ -329,6 +339,29 @@ mod pdf_tests {
         assert!(
             Selection::None
                 .highlight_rects(PageRef::own(0), &first, 2.0)
+                .is_empty()
+        );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn highlight_boxes_are_in_page_points() {
+        let (doc, path) = sample_document("highlight-boxes");
+        let first = doc.page(0).unwrap();
+        let (w, h) = first.size();
+
+        let boxes = Selection::Page(PageRef::own(0)).highlight_boxes(PageRef::own(0), &first);
+        assert!(!boxes.is_empty());
+        for [x1, y1, x2, y2] in boxes {
+            assert!(x1 < x2 && y1 < y2);
+            // In page points, not screen pixels at some zoom: well within
+            // the page, not off in the thousands.
+            assert!(x2 <= w && y2 <= h, "{x2}, {y2} vs {w}, {h}");
+        }
+        assert!(
+            Selection::None
+                .highlight_boxes(PageRef::own(0), &first)
                 .is_empty()
         );
 

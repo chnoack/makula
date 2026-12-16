@@ -1,8 +1,9 @@
 //! The canvas's `gtk::DrawingArea` draw function: lays out the page (via
 //! `layout.rs`), gets a rendered bitmap from a background `Worker`, and
-//! paints it plus redaction, selection and search highlights. A small cache
-//! (`Rendered`, `RenderJobs`) lets a stale bitmap be reused or scaled while a
-//! fresh one renders, so scrolling and zooming never flash white.
+//! paints it plus redaction, permanent highlight, selection and search
+//! overlays. A small cache (`Rendered`, `RenderJobs`) lets a stale bitmap be
+//! reused or scaled while a fresh one renders, so scrolling and zooming
+//! never flash white.
 
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use adw::prelude::*;
 use gtk::{cairo, glib};
 
 use super::Viewer;
+use crate::highlight::Highlight;
 use crate::layout::PageLayout;
 use crate::page::PageRef;
 use crate::redact::Redaction;
@@ -204,6 +206,26 @@ impl Viewer {
                 cr.fill_preserve().ok();
                 cr.set_source_rgb(0.85, 0.1, 0.1);
                 cr.stroke().ok();
+            }
+            cr.restore().ok();
+        }
+
+        // ---- highlights: yellow, permanently marking text on saving ----
+        let highlighted: Vec<&Highlight> = doc.highlights_on(doc.current).collect();
+        if !highlighted.is_empty() {
+            let (w, h) = doc.page.size();
+            cr.save().ok();
+            cr.translate(layout.x, layout.y);
+            cr.scale(layout.scale, layout.scale);
+            cr.transform(rotation.matrix(w, h));
+            cr.set_operator(cairo::Operator::Multiply);
+            for highlight in highlighted {
+                let [r, g, b] = highlight.color;
+                cr.set_source_rgb(r, g, b);
+                for &[x1, y1, x2, y2] in &highlight.rects {
+                    cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+                }
+                cr.fill().ok();
             }
             cr.restore().ok();
         }

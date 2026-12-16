@@ -11,6 +11,7 @@
 mod commands;
 mod dialogs;
 mod footer;
+mod highlight;
 mod layout;
 mod page;
 mod redact;

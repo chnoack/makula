@@ -36,6 +36,7 @@ pub enum Command {
     SelectPage,
     SelectDocument,
     Copy,
+    Highlight,
     ClearSelection,
     Open,
     Save,
@@ -317,6 +318,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: Some(("y", "Copy")),
     },
     CommandInfo {
+        command: Command::Highlight,
+        action: "highlight",
+        group: Group::Selection,
+        description: "Highlight the selected text in yellow, permanently, on saving",
+        keys: &["h"],
+        footer: Some(("h", "Highlight")),
+    },
+    CommandInfo {
         command: Command::ClearSelection,
         action: "clear-selection",
         group: Group::Selection,
@@ -445,6 +454,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::v => Some(SelectPage),
         Key::V => Some(SelectDocument),
         Key::y => Some(Copy),
+        Key::h => Some(Highlight),
         Key::Escape => Some(ClearSelection),
         Key::o => Some(Open),
         Key::s => Some(Save),
@@ -474,6 +484,7 @@ mod tests {
             Some(Command::SelectDocument)
         );
         assert_eq!(for_key(Key::y, none), Some(Command::Copy));
+        assert_eq!(for_key(Key::h, none), Some(Command::Highlight));
         assert_eq!(for_key(Key::Escape, none), Some(Command::ClearSelection));
         assert_eq!(for_key(Key::q, none), Some(Command::Quit));
         assert_eq!(for_key(Key::question, M::SHIFT_MASK), Some(Command::Help));
@@ -568,6 +579,7 @@ mod tests {
             Command::SelectPage,
             Command::SelectDocument,
             Command::Copy,
+            Command::Highlight,
             Command::ClearSelection,
             Command::Open,
             Command::Save,

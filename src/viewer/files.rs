@@ -294,6 +294,7 @@ impl Viewer {
             state.redact_drag = None;
         }
         self.0.sidebar.set_redactions(&[]);
+        self.0.sidebar.set_highlights(&[]);
         self.0.rendered.replace(None);
         self.0.render_jobs.borrow_mut().reset();
         self.update_view();

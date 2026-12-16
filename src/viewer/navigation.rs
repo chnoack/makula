@@ -256,6 +256,7 @@ impl Viewer {
     pub(super) fn undo(&self) {
         if self.edit_pages(|doc| doc.undo().then_some(())).is_some() {
             self.sync_redactions();
+            self.sync_highlights();
             self.update_view();
         }
     }

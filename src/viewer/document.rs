@@ -10,6 +10,7 @@ use gtk::{gio, glib};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::highlight::Highlight;
 use crate::page::PageRef;
 use crate::redact::Redaction;
 use crate::rotation::Rotation;
@@ -36,6 +37,8 @@ pub(super) struct OpenDocument {
     pub(super) rotations: HashMap<PageRef, Rotation>,
     /// Areas to redact on saving, in the order they were drawn.
     pub(super) redactions: Vec<(PageRef, Redaction)>,
+    /// Text highlighted in yellow, permanently, on saving.
+    pub(super) highlights: Vec<(PageRef, Highlight)>,
     /// What undo takes back, the last change last.
     history: Vec<Change>,
     /// The password the document was opened with (encrypted PDFs only),
@@ -54,6 +57,8 @@ enum Change {
     Pages,
     /// The last of `redactions` added.
     Redaction,
+    /// The last of `highlights` added.
+    Highlight,
 }
 
 /// A file pages were inserted from.
@@ -150,6 +155,7 @@ impl OpenDocument {
             page,
             rotations: HashMap::new(),
             redactions: Vec::new(),
+            highlights: Vec::new(),
             history: Vec::new(),
             password: password.map(str::to_owned),
         })
@@ -259,16 +265,31 @@ impl OpenDocument {
             .map(|(_, r)| r)
     }
 
+    /// Highlight `highlight` on `page` when saving.
+    pub(super) fn highlight(&mut self, page: PageRef, highlight: Highlight) {
+        self.highlights.push((page, highlight));
+        self.history.push(Change::Highlight);
+    }
+
+    /// The highlights on `page`.
+    pub(super) fn highlights_on(&self, page: PageRef) -> impl Iterator<Item = &Highlight> {
+        self.highlights
+            .iter()
+            .filter(move |(p, _)| *p == page)
+            .map(|(_, h)| h)
+    }
+
     pub(super) fn can_undo(&self) -> bool {
         !self.history.is_empty()
     }
 
-    /// Undo the last deletion, move, insertion or redaction, and show the
-    /// page it was about.
+    /// Undo the last deletion, move, insertion, redaction or highlight, and
+    /// show the page it was about.
     pub(super) fn undo(&mut self) -> bool {
         let page = match self.history.pop() {
             Some(Change::Pages) => self.pages.undo(),
             Some(Change::Redaction) => self.redactions.pop().map(|(page, _)| page),
+            Some(Change::Highlight) => self.highlights.pop().map(|(page, _)| page),
             None => None,
         };
         let Some(page) = page else {
@@ -296,12 +317,20 @@ impl OpenDocument {
                 redactions.push((page, on_page));
             }
         }
+        let mut highlights: Vec<(PageRef, Vec<Highlight>)> = Vec::new();
+        for &page in self.pages.as_slice() {
+            let on_page: Vec<Highlight> = self.highlights_on(page).cloned().collect();
+            if !on_page.is_empty() {
+                highlights.push((page, on_page));
+            }
+        }
         Edits {
             rotations,
             deleted: self.pages.deleted(self.document.n_pages()),
             order: self.pages.order(),
             imports: self.imports.iter().map(|i| i.source.clone()).collect(),
             redactions,
+            highlights,
         }
     }
 
@@ -787,5 +816,66 @@ mod insert_tests {
         }
         let _ = std::fs::remove_file(own);
         let _ = std::fs::remove_file(other);
+    }
+
+    #[test]
+    fn highlights_are_undone_in_turn_and_saved_incrementally() {
+        use crate::highlight::Highlight;
+
+        let own = pdf("highlight-own", &["alpha secret", "beta"]);
+        let original = std::fs::read(&own).unwrap();
+        let mut doc = OpenDocument::load(&gio::File::for_path(&own), None)
+            .ok()
+            .unwrap();
+
+        let area = find(&doc.page, "secret");
+        doc.highlight(
+            PageRef::own(0),
+            Highlight {
+                rects: vec![area],
+                color: [1.0, 0.93, 0.35],
+            },
+        );
+        doc.show(PageRef::own(1));
+        let beta = find(&doc.page, "beta");
+        doc.highlight(
+            PageRef::own(1),
+            Highlight {
+                rects: vec![beta],
+                color: [1.0, 0.93, 0.35],
+            },
+        );
+
+        let edits = doc.edits();
+        assert_eq!(edits.highlights.len(), 2);
+
+        assert!(doc.undo());
+        assert_eq!(doc.highlights.len(), 1);
+        assert_eq!(doc.current, PageRef::own(1));
+        assert!(doc.is_edited());
+
+        // Saving the original (two-highlight) edits only appends to the file.
+        save::save(&own, &edits, None, Signatures::Keep).unwrap();
+        let saved_bytes = std::fs::read(&own).unwrap();
+        assert!(saved_bytes.starts_with(&original), "incremental update");
+        assert!(saved_bytes.len() > original.len());
+
+        let uri = gtk::glib::filename_to_uri(&own, None).unwrap();
+        let saved = poppler::Document::from_file(&uri, None).unwrap();
+        assert_eq!(saved.n_pages(), 2);
+        // The text itself is untouched by highlighting.
+        assert_eq!(saved.page(0).unwrap().text().unwrap().trim(), "alpha secret");
+        assert_eq!(saved.page(1).unwrap().text().unwrap().trim(), "beta");
+
+        let loaded = lopdf::Document::load_mem(&saved_bytes).unwrap();
+        let blend_modes: usize = loaded
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter(|d| d.get(b"BM").and_then(|bm| bm.as_name()).ok() == Some(b"Multiply"))
+            .count();
+        assert_eq!(blend_modes, 2, "one graphics state per highlighted page");
+
+        let _ = std::fs::remove_file(own);
     }
 }

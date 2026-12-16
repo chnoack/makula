@@ -77,7 +77,7 @@ impl PageSpace {
 }
 
 /// The page box `key` of page `id`, normalized, following inheritance.
-fn page_box(doc: &Document, id: ObjectId, key: &str) -> Option<[f64; 4]> {
+pub(crate) fn page_box(doc: &Document, id: ObjectId, key: &str) -> Option<[f64; 4]> {
     let value = inherited(doc, id, key)?;
     let array = doc.dereference(value).ok()?.1.as_array().ok()?;
     let mut numbers = [0.0; 4];

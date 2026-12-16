@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 
+use crate::highlight::Highlight;
 use crate::page::PageRef;
 use crate::redact::Redaction;
 use crate::render::device_scale;
@@ -83,6 +84,8 @@ struct State {
     rotations: RefCell<HashMap<PageRef, Rotation>>,
     /// Areas to redact when saving, by page.
     redactions: RefCell<HashMap<PageRef, Vec<Redaction>>>,
+    /// Text highlighted in yellow when saving, by page.
+    highlights: RefCell<HashMap<PageRef, Vec<Highlight>>>,
     cache: RefCell<HashMap<PageRef, Thumb>>,
     pending: RefCell<VecDeque<PageRef>>,
     /// Drawing areas currently bound to a page.
@@ -281,6 +284,27 @@ impl Sidebar {
             return;
         }
         self.state.redactions.replace(by_page);
+        for area in self
+            .state
+            .bound
+            .borrow()
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+        {
+            area.queue_draw();
+        }
+    }
+
+    /// Show `highlights` on the thumbnails.
+    pub fn set_highlights(&self, highlights: &[(PageRef, Highlight)]) {
+        let mut by_page: HashMap<PageRef, Vec<Highlight>> = HashMap::new();
+        for (page, highlight) in highlights {
+            by_page.entry(*page).or_default().push(highlight.clone());
+        }
+        if *self.state.highlights.borrow() == by_page {
+            return;
+        }
+        self.state.highlights.replace(by_page);
         for area in self
             .state
             .bound
@@ -589,6 +613,27 @@ fn draw_thumb(
             cr.set_source_rgb(0.85, 0.1, 0.1);
             cr.set_line_width(1.0 / f);
             cr.stroke().ok();
+        }
+        cr.restore().ok();
+    }
+
+    // Pending highlights, as they will look.
+    if let (Some(highlights), Some((pw, ph))) =
+        (state.highlights.borrow().get(&page), state.page_size(page))
+    {
+        let (rw, _) = rotation.size(pw, ph);
+        let f = w / rw;
+        cr.save().ok();
+        cr.scale(f, f);
+        cr.transform(rotation.matrix(pw, ph));
+        cr.set_operator(cairo::Operator::Multiply);
+        for highlight in highlights {
+            let [r, g, b] = highlight.color;
+            cr.set_source_rgb(r, g, b);
+            for &[x1, y1, x2, y2] in &highlight.rects {
+                cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+            }
+            cr.fill().ok();
         }
         cr.restore().ok();
     }

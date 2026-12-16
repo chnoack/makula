@@ -23,7 +23,7 @@ mod flatten;
 mod fonts;
 #[cfg(test)]
 mod in_place_tests;
-mod space;
+pub(crate) mod space;
 mod text;
 
 pub use check::verify;
