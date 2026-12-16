@@ -1,8 +1,8 @@
 # Makula
 
 A clean, native PDF previewer for Linux, written in Rust. Makula runs natively
-on Wayland (developed on [niri](https://github.com/YaLTeR/niri)) and takes its
-look from Apple's Preview: a quiet header bar, one page filling the view on a
+on Wayland (and tested with [niri](https://github.com/YaLTeR/niri)). It provides
+a clean decluttered UI: a quiet header bar, one page filling the view on a
 neutral canvas, an optional thumbnail sidebar, and no menu bar. The canvas
 follows the system's light or dark style.
 
