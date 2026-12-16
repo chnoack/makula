@@ -59,6 +59,8 @@ Built with GTK 4, libadwaita and Poppler.
 
 ## Keyboard
 
+On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
+
 | Key                       | Action                                                       |
 |---------------------------|--------------------------------------------------------------|
 | `Page Down`, `Ctrl+F`     | Next page (also `Space`)                                     |
@@ -96,7 +98,7 @@ Built with GTK 4, libadwaita and Poppler.
 | Click on the page        | Clear the selection                                      |
 | Scroll                   | Turn pages; pan when zoomed in (a wheel turns the page at the edge) |
 | Shift + wheel            | Pan sideways when zoomed in                              |
-| Ctrl + scroll, pinch     | Zoom around the pointer                                  |
+| Ctrl (Cmd) + scroll, pinch | Zoom around the pointer                                |
 | Click a thumbnail        | Go to that page                                          |
 | Right-click on the page  | Copy, select page / all, zoom (incl. fit page / width), rotate page / all pages, save, save as |
 | Ctrl / Shift-click a thumbnail | Add it to the selection / select the range up to it |

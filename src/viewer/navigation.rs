@@ -9,6 +9,7 @@ use gtk::{gdk, glib};
 
 use super::Viewer;
 use super::document::OpenDocument;
+use crate::commands;
 use crate::layout::{self, Zoom};
 use crate::page::PageRef;
 use crate::selection::Selection;
@@ -285,7 +286,8 @@ impl Viewer {
         }
     }
 
-    /// Scroll-event handler: Ctrl zooms (anchored at the pointer); otherwise
+    /// Scroll-event handler: the primary modifier (Ctrl, or Cmd on macOS)
+    /// zooms (anchored at the pointer); otherwise
     /// a zoomed page pans and only turns the page once panning hits the
     /// edge, while a fitted page turns right away. A wheel's discrete
     /// notches turn pages immediately; a touchpad's continuous swipes are
@@ -303,7 +305,7 @@ impl Viewer {
         let wheel = controller.unit() == gdk::ScrollUnit::Wheel;
         let modifiers = controller.current_event_state();
 
-        if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+        if commands::is_primary(modifiers) {
             let factor = if wheel {
                 1.1_f64.powf(-dy)
             } else {

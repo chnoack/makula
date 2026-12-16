@@ -25,7 +25,8 @@ impl Footer {
                 continue;
             };
 
-            let key_label = gtk::Label::new(Some(key));
+            let key = crate::commands::display_key(key);
+            let key_label = gtk::Label::new(Some(&key));
             key_label.add_css_class("keycap");
             let desc_label = gtk::Label::new(Some(desc));
             desc_label.add_css_class("hint-desc");

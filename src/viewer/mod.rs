@@ -629,7 +629,7 @@ impl Viewer {
 fn command_button(icon: &str, command: Command, label: &str) -> gtk::Button {
     let info = commands::info(command);
     let tooltip = match info.keys.first() {
-        Some(key) => format!("{label} ({key})"),
+        Some(key) => format!("{label} ({})", commands::display_key(key)),
         None => label.to_owned(),
     };
     gtk::Button::builder()

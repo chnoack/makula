@@ -122,7 +122,8 @@ impl Viewer {
         });
         canvas.add_controller(right_click);
 
-        // Scroll: pan a zoomed page, otherwise turn pages; Ctrl+scroll zooms.
+        // Scroll: pan a zoomed page, otherwise turn pages; the primary
+        // modifier (Ctrl, or Cmd on macOS) plus scroll zooms.
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         let weak = self.weak();
         scroll.connect_scroll_begin(move |_| {

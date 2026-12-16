@@ -3,6 +3,8 @@
 //! Keyboard handling, the footer, the window actions and the help dialog are
 //! all generated from this single table so they never drift apart.
 
+use std::borrow::Cow;
+
 use gtk::gdk;
 
 /// Every action the user can trigger, independent of how (key, footer
@@ -395,14 +397,54 @@ pub fn info(command: Command) -> &'static CommandInfo {
         .expect("every command is listed in COMMANDS")
 }
 
+/// The system's own modifier for shortcuts like "Copy" or "Select All":
+/// Command on macOS (GTK maps it to `META_MASK`, not `SUPER_MASK`), Control
+/// everywhere else.
+fn primary_modifier() -> gdk::ModifierType {
+    if cfg!(target_os = "macos") {
+        gdk::ModifierType::META_MASK
+    } else {
+        gdk::ModifierType::CONTROL_MASK
+    }
+}
+
+/// Whether `state` holds the system's primary modifier (see
+/// [`primary_modifier`]), for handlers outside [`for_key`] that also treat
+/// it specially (e.g. scroll-to-zoom).
+pub fn is_primary(state: gdk::ModifierType) -> bool {
+    state.contains(primary_modifier())
+}
+
+/// A key label as written in `COMMANDS`, translated to how the platform
+/// actually shows it: `Ctrl+`/`^` become the Command symbol on macOS, left
+/// as they are elsewhere.
+pub fn display_key(key: &str) -> Cow<'_, str> {
+    if !cfg!(target_os = "macos") {
+        return Cow::Borrowed(key);
+    }
+    Cow::Owned(
+        key.replace("Ctrl+Shift+", "⇧⌘")
+            .replace("Ctrl+", "⌘")
+            .replace("Shift+", "⇧")
+            .replace('^', "⌘"),
+    )
+}
+
 /// Map a key press to a command.
 pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
     use Command::*;
     use gdk::Key;
 
-    let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+    let primary = primary_modifier();
+    let ctrl = state.contains(primary);
     let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
-    if state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK) {
+    // Any other modifier (including whichever of Control/Command is *not*
+    // this platform's primary one) must not leak into a binding.
+    let other_modifiers = gdk::ModifierType::ALT_MASK
+        | gdk::ModifierType::SUPER_MASK
+        | gdk::ModifierType::CONTROL_MASK
+        | gdk::ModifierType::META_MASK;
+    if state.intersects(other_modifiers - primary) {
         return None;
     }
 
@@ -476,8 +518,8 @@ mod tests {
         let none = M::empty();
         assert_eq!(for_key(Key::Page_Down, none), Some(Command::NextPage));
         assert_eq!(for_key(Key::Page_Up, none), Some(Command::PrevPage));
-        assert_eq!(for_key(Key::f, M::CONTROL_MASK), Some(Command::NextPage));
-        assert_eq!(for_key(Key::b, M::CONTROL_MASK), Some(Command::PrevPage));
+        assert_eq!(for_key(Key::f, primary_modifier()), Some(Command::NextPage));
+        assert_eq!(for_key(Key::b, primary_modifier()), Some(Command::PrevPage));
         assert_eq!(for_key(Key::v, none), Some(Command::SelectPage));
         assert_eq!(
             for_key(Key::V, M::SHIFT_MASK),
@@ -496,7 +538,7 @@ mod tests {
         assert_eq!(for_key(Key::slash, M::SHIFT_MASK), Some(Command::Search));
         assert_eq!(for_key(Key::n, none), Some(Command::SearchNext));
         assert_eq!(for_key(Key::N, M::SHIFT_MASK), Some(Command::SearchPrev));
-        assert_eq!(for_key(Key::s, M::CONTROL_MASK), Some(Command::Save));
+        assert_eq!(for_key(Key::s, primary_modifier()), Some(Command::Save));
     }
 
     #[test]
@@ -511,13 +553,16 @@ mod tests {
         assert_eq!(for_key(Key::_0, none), Some(Command::ZoomFit));
         assert_eq!(for_key(Key::S, M::SHIFT_MASK), Some(Command::SaveAs));
         assert_eq!(
-            for_key(Key::S, M::SHIFT_MASK | M::CONTROL_MASK),
+            for_key(Key::S, M::SHIFT_MASK | primary_modifier()),
             Some(Command::SaveAs)
         );
-        assert_eq!(for_key(Key::s, M::CONTROL_MASK), Some(Command::Save));
+        assert_eq!(for_key(Key::s, primary_modifier()), Some(Command::Save));
         assert_eq!(for_key(Key::F, M::SHIFT_MASK), Some(Command::ZoomFitWidth));
         assert_eq!(for_key(Key::f, none), None);
-        assert_eq!(for_key(Key::minus, M::CONTROL_MASK), Some(Command::ZoomOut));
+        assert_eq!(
+            for_key(Key::minus, primary_modifier()),
+            Some(Command::ZoomOut)
+        );
     }
 
     #[test]
@@ -536,17 +581,31 @@ mod tests {
         assert_eq!(for_key(Key::Insert, none), Some(Command::InsertPages));
         assert_eq!(for_key(Key::x, none), Some(Command::Redact));
         assert_eq!(for_key(Key::u, none), Some(Command::Undo));
-        assert_eq!(for_key(Key::z, M::CONTROL_MASK), Some(Command::Undo));
+        assert_eq!(for_key(Key::z, primary_modifier()), Some(Command::Undo));
     }
 
     #[test]
     fn modifiers_do_not_leak() {
         assert_eq!(for_key(Key::v, M::ALT_MASK), None);
         assert_eq!(for_key(Key::v, M::CONTROL_MASK), None);
+        assert_eq!(for_key(Key::v, M::META_MASK), None);
         assert_eq!(
-            for_key(Key::F, M::CONTROL_MASK | M::SHIFT_MASK),
+            for_key(Key::F, primary_modifier() | M::SHIFT_MASK),
             Some(Command::NextPage)
         );
+    }
+
+    #[test]
+    fn only_the_platforms_own_primary_modifier_counts() {
+        // Whichever of Ctrl/Cmd is *not* this platform's primary modifier
+        // must not act as one, even alone.
+        let other = if cfg!(target_os = "macos") {
+            M::CONTROL_MASK
+        } else {
+            M::META_MASK
+        };
+        assert_eq!(for_key(Key::f, other), None);
+        assert_eq!(for_key(Key::v, other), None);
     }
 
     #[test]

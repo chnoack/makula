@@ -31,7 +31,8 @@ fn keycaps(keys: &[&str]) -> gtk::Box {
         .valign(gtk::Align::Center)
         .build();
     for key in keys {
-        let label = gtk::Label::new(Some(key));
+        let key = crate::commands::display_key(key);
+        let label = gtk::Label::new(Some(&key));
         label.add_css_class("help-keycap");
         row.append(&label);
     }
