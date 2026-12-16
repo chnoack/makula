@@ -45,6 +45,38 @@ pub struct Edits {
     pub imports: Vec<Import>,
 }
 
+/// What to do when writing would invalidate digital signatures of the
+/// document: rewriting the file changes the bytes they sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signatures {
+    /// Don't write; fail with `SaveError::Signed`.
+    Keep,
+    /// Write anyway.
+    Invalidate,
+}
+
+/// Why a file was not written.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SaveError {
+    /// The document is signed, and saving would rewrite it
+    /// (`Signatures::Keep`).
+    Signed,
+    /// Anything else, as a message for the user.
+    Failed(String),
+}
+
+impl From<String> for SaveError {
+    fn from(message: String) -> Self {
+        SaveError::Failed(message)
+    }
+}
+
+impl From<&str> for SaveError {
+    fn from(message: &str) -> Self {
+        SaveError::Failed(message.to_owned())
+    }
+}
+
 /// A PDF pages were inserted from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Import {
@@ -107,12 +139,21 @@ fn temp_path(path: &Path) -> PathBuf {
 /// Write `edits` into the PDF at `path`.
 ///
 /// `password` is needed for encrypted PDFs; they stay encrypted with it.
-/// Returns an error message suitable for the user.
-pub fn save(path: &Path, edits: &Edits, password: Option<&str>) -> Result<(), String> {
+/// Deleting or inserting pages rewrites the file: in a signed one only with
+/// `Signatures::Invalidate`.
+pub fn save(
+    path: &Path,
+    edits: &Edits,
+    password: Option<&str>,
+    signatures: Signatures,
+) -> Result<(), SaveError> {
     let (path, permissions) = writable_target(path)?;
     let permissions = permissions.ok_or("The file no longer exists")?;
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
     let previous = load(&bytes, password)?;
+    if edits.rewrites() && signatures == Signatures::Keep && is_signed(&previous) {
+        return Err(SaveError::Signed);
+    }
     let bytes = if !edits.rewrites() {
         // The appended changes are encrypted like the rest of the file.
         incremental(bytes, previous, edits)?
@@ -126,7 +167,7 @@ pub fn save(path: &Path, edits: &Edits, password: Option<&str>) -> Result<(), St
     } else {
         rewrite(previous, edits, None)?
     };
-    write_atomically(&path, &bytes, Some(permissions))
+    Ok(write_atomically(&path, &bytes, Some(permissions))?)
 }
 
 /// Save the PDF at `source` with its unsaved `edits` as `target`.
@@ -134,14 +175,17 @@ pub fn save(path: &Path, edits: &Edits, password: Option<&str>) -> Result<(), St
 /// `password` opens `source` if it is encrypted. With `encrypt` the new file
 /// is encrypted with AES-256 and needs that password to be opened; without,
 /// it is not encrypted. An existing `target` is replaced (keeping its
-/// permissions); `target` may also be `source` itself.
+/// permissions); `target` may also be `source` itself. If that means
+/// rewriting a signed PDF, only with `Signatures::Invalidate`: `source`
+/// itself keeps its signatures, unless it is `target`.
 pub fn save_as(
     source: &Path,
     password: Option<&str>,
     edits: &Edits,
     target: &Path,
     encrypt: Option<&str>,
-) -> Result<(), String> {
+    signatures: Signatures,
+) -> Result<(), SaveError> {
     if encrypt.is_some_and(str::is_empty) {
         return Err("The password must not be empty".into());
     }
@@ -149,7 +193,11 @@ pub fn save_as(
     let bytes = fs::read(source).map_err(|e| e.to_string())?;
     let document = load(&bytes, password)?;
 
-    let bytes = if encrypt.is_none() && !document.was_encrypted() && !edits.rewrites() {
+    let appends = encrypt.is_none() && !document.was_encrypted() && !edits.rewrites();
+    if !appends && signatures == Signatures::Keep && is_signed(&document) {
+        return Err(SaveError::Signed);
+    }
+    let bytes = if appends {
         // Plain to plain: keep the original bytes, as Save does.
         if edits.is_empty() {
             bytes
@@ -159,7 +207,7 @@ pub fn save_as(
     } else {
         rewrite(document, edits, encrypt)?
     };
-    write_atomically(&target, &bytes, permissions)
+    Ok(write_atomically(&target, &bytes, permissions)?)
 }
 
 /// Resolve symlinks of an existing `path` and refuse read-only files.
@@ -185,6 +233,64 @@ fn writable_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), String
 fn load(bytes: &[u8], password: Option<&str>) -> Result<Document, String> {
     let options = LoadOptions::with_password(password.unwrap_or(""));
     Document::load_mem_with_options(bytes, options).map_err(|e| e.to_string())
+}
+
+/// Whether the form field (or widget) `field` holds a digital signature:
+/// a signature field with a value, both perhaps inherited.
+fn is_signature(doc: &Document, field: ObjectId) -> bool {
+    let (mut kind, mut value) = (None, None);
+    let mut node = Some(field);
+    // The field tree is shallow; the limit only guards against broken files.
+    for _ in 0..64 {
+        let Some(dict) = node.and_then(|id| doc.get_dictionary(id).ok()) else {
+            break;
+        };
+        kind = kind.or_else(|| dict.get(b"FT").and_then(Object::as_name).ok());
+        value = value.or_else(|| dict.get(b"V").ok().filter(|v| !matches!(v, Object::Null)));
+        node = dict.get(b"Parent").and_then(Object::as_reference).ok();
+    }
+    kind == Some(b"Sig") && value.is_some()
+}
+
+/// Whether `doc` holds digital signatures.
+fn is_signed(doc: &Document) -> bool {
+    let Some(form) = doc
+        .catalog()
+        .ok()
+        .and_then(|c| c.get(b"AcroForm").ok())
+        .and_then(|f| doc.dereference(f).ok())
+        .and_then(|(_, f)| f.as_dict().ok())
+    else {
+        return false;
+    };
+    let fields = form
+        .get(b"Fields")
+        .ok()
+        .and_then(|f| doc.dereference(f).ok());
+    let mut stack: Vec<ObjectId> = match fields {
+        Some((_, Object::Array(fields))) => fields
+            .iter()
+            .filter_map(|f| f.as_reference().ok())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(field) = stack.pop() {
+        if !seen.insert(field) {
+            continue;
+        }
+        if is_signature(doc, field) {
+            return true;
+        }
+        if let Ok(Object::Array(kids)) = doc
+            .get_dictionary(field)
+            .and_then(|f| f.get(b"Kids"))
+            .and_then(|k| doc.dereference(k).map(|(_, k)| k))
+        {
+            stack.extend(kids.iter().filter_map(|k| k.as_reference().ok()));
+        }
+    }
+    false
 }
 
 /// The page objects of the pages of `doc`, in order.
@@ -596,7 +702,7 @@ mod tests {
         let path = sample("rotate");
         let original = fs::read(&path).unwrap();
 
-        save(&path, &turn(&[(0, 90), (2, 270)]), None).unwrap();
+        save(&path, &turn(&[(0, 90), (2, 270)]), None, Signatures::Keep).unwrap();
         assert_eq!(rotations(&path), vec![90, 0, 270]);
 
         // Incremental update: the original bytes are untouched.
@@ -612,7 +718,7 @@ mod tests {
         assert!(doc.page(2).unwrap().text().unwrap().contains("three"));
 
         // Saving again adds to the stored rotation.
-        save(&path, &turn(&[(0, 90)]), None).unwrap();
+        save(&path, &turn(&[(0, 90)]), None, Signatures::Keep).unwrap();
         assert_eq!(rotations(&path), vec![180, 0, 270]);
 
         fs::remove_file(&path).unwrap();
@@ -626,7 +732,7 @@ mod tests {
         fs::set_permissions(&path, perms.clone()).unwrap();
         let before = fs::read(&path).unwrap();
 
-        assert!(save(&path, &turn(&[(0, 90)]), None).is_err());
+        assert!(save(&path, &turn(&[(0, 90)]), None, Signatures::Keep).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
 
         #[allow(clippy::permissions_set_readonly_false)]
@@ -665,11 +771,11 @@ mod tests {
 
             // Without (or with a wrong) password nothing is written.
             let before = fs::read(&path).unwrap();
-            assert!(save(&path, &turn(&[(0, 90)]), None).is_err());
-            assert!(save(&path, &turn(&[(0, 90)]), Some("wrong")).is_err());
+            assert!(save(&path, &turn(&[(0, 90)]), None, Signatures::Keep).is_err());
+            assert!(save(&path, &turn(&[(0, 90)]), Some("wrong"), Signatures::Keep).is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
 
-            save(&path, &turn(&[(0, 90)]), Some("secret")).unwrap();
+            save(&path, &turn(&[(0, 90)]), Some("secret"), Signatures::Keep).unwrap();
 
             // Still encrypted, now rotated, text intact.
             assert!(
@@ -697,7 +803,7 @@ mod tests {
             eprintln!("qpdf not available, skipping");
             return;
         };
-        save(&path, &turn(&[(1, 90)]), None).unwrap();
+        save(&path, &turn(&[(1, 90)]), None, Signatures::Keep).unwrap();
         let doc = poppler_open(&path, None).unwrap();
         assert_eq!(doc.page(1).unwrap().size(), (400.0, 300.0));
         fs::remove_file(&path).unwrap();
@@ -710,14 +816,22 @@ mod tests {
         let target = source.with_extension("copy.pdf");
         let original = fs::read(&source).unwrap();
 
-        save_as(&source, None, &turn(&[]), &target, None).unwrap();
+        save_as(&source, None, &turn(&[]), &target, None, Signatures::Keep).unwrap();
         assert_eq!(
             fs::read(&target).unwrap(),
             original,
             "plain copy is byte-identical"
         );
 
-        save_as(&source, None, &turn(&[(2, 90)]), &target, None).unwrap();
+        save_as(
+            &source,
+            None,
+            &turn(&[(2, 90)]),
+            &target,
+            None,
+            Signatures::Keep,
+        )
+        .unwrap();
         assert_eq!(fs::read(&source).unwrap(), original);
         assert!(
             fs::read(&target).unwrap().starts_with(&original),
@@ -734,10 +848,28 @@ mod tests {
         let locked = source.with_extension("locked.pdf");
         let open = source.with_extension("open.pdf");
 
-        assert!(save_as(&source, None, &turn(&[]), &locked, Some("")).is_err());
+        assert!(
+            save_as(
+                &source,
+                None,
+                &turn(&[]),
+                &locked,
+                Some(""),
+                Signatures::Keep
+            )
+            .is_err()
+        );
         assert!(!locked.exists());
 
-        save_as(&source, None, &turn(&[(0, 270)]), &locked, Some("pässwörd")).unwrap();
+        save_as(
+            &source,
+            None,
+            &turn(&[(0, 270)]),
+            &locked,
+            Some("pässwörd"),
+            Signatures::Keep,
+        )
+        .unwrap();
         assert!(poppler_open(&locked, None).is_err(), "must need a password");
         assert!(poppler_open(&locked, Some("wrong")).is_err());
         let doc = poppler_open(&locked, Some("pässwörd")).unwrap();
@@ -760,7 +892,15 @@ mod tests {
         }
 
         // An encrypted source saved without encryption opens freely.
-        save_as(&locked, Some("pässwörd"), &turn(&[(1, 90)]), &open, None).unwrap();
+        save_as(
+            &locked,
+            Some("pässwörd"),
+            &turn(&[(1, 90)]),
+            &open,
+            None,
+            Signatures::Keep,
+        )
+        .unwrap();
         let doc = poppler_open(&open, None).unwrap();
         assert_eq!(doc.page(0).unwrap().size(), (400.0, 300.0));
         assert_eq!(doc.page(1).unwrap().size(), (400.0, 300.0));
@@ -768,7 +908,17 @@ mod tests {
 
         // Wrong source password: nothing is written.
         let other = source.with_extension("other.pdf");
-        assert!(save_as(&locked, Some("nope"), &turn(&[]), &other, None).is_err());
+        assert!(
+            save_as(
+                &locked,
+                Some("nope"),
+                &turn(&[]),
+                &other,
+                None,
+                Signatures::Keep
+            )
+            .is_err()
+        );
         assert!(!other.exists());
 
         for path in [&source, &locked, &open] {
@@ -779,7 +929,15 @@ mod tests {
     #[test]
     fn save_as_can_replace_the_source_itself() {
         let source = sample("as-self");
-        save_as(&source, None, &turn(&[(0, 90)]), &source, Some("x")).unwrap();
+        save_as(
+            &source,
+            None,
+            &turn(&[(0, 90)]),
+            &source,
+            Some("x"),
+            Signatures::Keep,
+        )
+        .unwrap();
         assert!(poppler_open(&source, None).is_err());
         assert_eq!(poppler_open(&source, Some("x")).unwrap().n_pages(), 3);
         fs::remove_file(&source).unwrap();
@@ -788,7 +946,7 @@ mod tests {
     #[test]
     fn leaves_no_temp_file_behind() {
         let path = sample("temp");
-        save(&path, &turn(&[(1, 180)]), None).unwrap();
+        save(&path, &turn(&[(1, 180)]), None, Signatures::Keep).unwrap();
         assert!(!temp_path(&fs::canonicalize(&path).unwrap()).exists());
         fs::remove_file(&path).unwrap();
     }
@@ -798,7 +956,7 @@ mod tests {
         let path = sample("delete");
         let mut edits = delete(&[1]);
         edits.rotations = vec![(PageRef::own(2), 90)];
-        save(&path, &edits, None).unwrap();
+        save(&path, &edits, None, Signatures::Keep).unwrap();
         assert_eq!(texts(&path, None), ["one", "three"]);
         assert_eq!(rotations(&path), vec![0, 90]);
         // Rewritten, not appended to: the page's text is gone from the file.
@@ -813,8 +971,8 @@ mod tests {
     fn refuses_to_delete_every_page() {
         let path = sample("delete-all");
         let before = fs::read(&path).unwrap();
-        assert!(save(&path, &delete(&[0, 1, 2]), None).is_err());
-        assert!(save(&path, &delete(&[3]), None).is_err());
+        assert!(save(&path, &delete(&[0, 1, 2]), None, Signatures::Keep).is_err());
+        assert!(save(&path, &delete(&[3]), None, Signatures::Keep).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         fs::remove_file(&path).unwrap();
     }
@@ -826,7 +984,7 @@ mod tests {
             eprintln!("qpdf not available, skipping");
             return;
         };
-        save(&path, &delete(&[0]), Some("secret")).unwrap();
+        save(&path, &delete(&[0]), Some("secret"), Signatures::Keep).unwrap();
         assert!(poppler_open(&path, None).is_err());
         assert_eq!(texts(&path, Some("secret")), ["two", "three"]);
 
@@ -837,9 +995,17 @@ mod tests {
         let Some(owner_only) = encrypt(&plain, "", "owner", "256") else {
             return;
         };
-        assert!(save(&owner_only, &delete(&[0]), None).is_err());
+        assert!(save(&owner_only, &delete(&[0]), None, Signatures::Keep).is_err());
         let copy = plain.with_extension("copy.pdf");
-        save_as(&owner_only, None, &delete(&[0]), &copy, None).unwrap();
+        save_as(
+            &owner_only,
+            None,
+            &delete(&[0]),
+            &copy,
+            None,
+            Signatures::Keep,
+        )
+        .unwrap();
         assert_eq!(texts(&copy, None), ["two", "three"]);
         for path in [&plain, &owner_only, &copy] {
             fs::remove_file(path).unwrap();
@@ -850,7 +1016,15 @@ mod tests {
     fn save_as_deletes_pages() {
         let source = sample("as-delete");
         let target = source.with_extension("out.pdf");
-        save_as(&source, None, &delete(&[0, 2]), &target, None).unwrap();
+        save_as(
+            &source,
+            None,
+            &delete(&[0, 2]),
+            &target,
+            None,
+            Signatures::Keep,
+        )
+        .unwrap();
         assert_eq!(texts(&target, None), ["two"]);
         assert_eq!(texts(&source, None), ["one", "two", "three"]);
         for path in [&source, &target] {
@@ -862,7 +1036,7 @@ mod tests {
     fn reorders_pages_in_place() {
         let path = sample("reorder");
         let original = fs::read(&path).unwrap();
-        save(&path, &reorder(&[2, 0, 1]), None).unwrap();
+        save(&path, &reorder(&[2, 0, 1]), None, Signatures::Keep).unwrap();
         assert_eq!(texts(&path, None), ["three", "one", "two"]);
         // An incremental update: the original bytes are untouched.
         assert!(fs::read(&path).unwrap().starts_with(&original));
@@ -876,7 +1050,7 @@ mod tests {
         assert_eq!(texts(&path, None), ["one", "two", "three"]);
         let mut edits = reorder(&[1, 2, 0]);
         edits.rotations = vec![(PageRef::own(2), 90)];
-        save(&path, &edits, None).unwrap();
+        save(&path, &edits, None, Signatures::Keep).unwrap();
         assert_eq!(texts(&path, None), ["two", "three", "one"]);
         // Media box and rotation came from the root, fonts from the
         // intermediate node: all still apply, plus the new rotation.
@@ -897,11 +1071,19 @@ mod tests {
             order: Some(own(&[2, 0])),
             ..Edits::default()
         };
-        save(&path, &edits, None).unwrap();
+        save(&path, &edits, None, Signatures::Keep).unwrap();
         assert_eq!(texts(&path, None), ["three", "one"]);
         assert!(qpdf_check(&path));
         let target = path.with_extension("as.pdf");
-        save_as(&path, None, &reorder(&[1, 0]), &target, Some("pw")).unwrap();
+        save_as(
+            &path,
+            None,
+            &reorder(&[1, 0]),
+            &target,
+            Some("pw"),
+            Signatures::Keep,
+        )
+        .unwrap();
         assert_eq!(texts(&target, Some("pw")), ["one", "three"]);
         for path in [&path, &target] {
             fs::remove_file(path).unwrap();
@@ -979,7 +1161,7 @@ mod tests {
             .set("Outlines", outlines);
         doc.save(&path).unwrap();
 
-        save(&path, &delete(&[1, 2]), None).unwrap();
+        save(&path, &delete(&[1, 2]), None, Signatures::Keep).unwrap();
         // Page 1 keeps its exact view; pages 2 and 3 are gone, and their
         // bookmarks show the whole of the only page left.
         let expected = [
@@ -1058,7 +1240,7 @@ mod tests {
 
         let mut edits = insert(&[(0, 0), (1, 1), (0, 1), (1, 0), (0, 2)], &source, None);
         edits.rotations = vec![(PageRef { file: 1, index: 0 }, 90)];
-        save(&path, &edits, None).unwrap();
+        save(&path, &edits, None, Signatures::Keep).unwrap();
         assert_eq!(texts(&path, None), ["one", "five", "two", "four", "three"]);
         // "four" turned on top of the 90° it inherited.
         assert_eq!(rotations(&path), vec![0, 90, 0, 180, 0]);
@@ -1098,15 +1280,32 @@ mod tests {
 
         // The inserted file needs its own password.
         let before = fs::read(&path).unwrap();
-        assert!(save(&path, &insert(&pages, &source, None), Some("secret")).is_err());
+        assert!(
+            save(
+                &path,
+                &insert(&pages, &source, None),
+                Some("secret"),
+                Signatures::Keep
+            )
+            .is_err()
+        );
         assert_eq!(fs::read(&path).unwrap(), before);
         // A file protected by an owner password only must be copied.
-        assert!(save(&path, &insert(&pages, &source, Some("other")), None).is_err());
+        assert!(
+            save(
+                &path,
+                &insert(&pages, &source, Some("other")),
+                None,
+                Signatures::Keep
+            )
+            .is_err()
+        );
 
         save(
             &path,
             &insert(&pages, &source, Some("other")),
             Some("secret"),
+            Signatures::Keep,
         )
         .unwrap();
         assert!(poppler_open(&path, None).is_err());
@@ -1115,11 +1314,57 @@ mod tests {
         // Save As can drop the encryption.
         let copy = path.with_extension("copy.pdf");
         let edits = insert(&[(0, 1), (1, 0)], &source, Some("other"));
-        save_as(&path, Some("secret"), &edits, &copy, None).unwrap();
+        save_as(&path, Some("secret"), &edits, &copy, None, Signatures::Keep).unwrap();
         assert_eq!(texts(&copy, None), ["one", "four"]);
 
         for file in [plain, plain_source, path, source, copy] {
             fs::remove_file(file).unwrap();
         }
+    }
+
+    /// Sign the PDF at `path`, as far as `is_signed` can tell.
+    fn sign(path: &Path) {
+        use lopdf::dictionary;
+        let mut doc = Document::load(path).unwrap();
+        let page = page_ids(&doc)[0];
+        let field = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Sig", "P" => page,
+            "T" => Object::string_literal("signature"),
+            "Rect" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+            "V" => dictionary! { "Type" => "Sig", "Filter" => "Adobe.PPKLite" },
+        });
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(field)]);
+        let form = doc.add_object(dictionary! { "Fields" => vec![Object::Reference(field)] });
+        doc.catalog_mut().unwrap().set("AcroForm", form);
+        doc.save(path).unwrap();
+    }
+
+    #[test]
+    fn asks_before_invalidating_signatures() {
+        let path = sample("signed");
+        sign(&path);
+        let before = fs::read(&path).unwrap();
+
+        // Deleting rewrites the file: not without permission.
+        assert_eq!(
+            save(&path, &delete(&[1]), None, Signatures::Keep),
+            Err(SaveError::Signed)
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        // Save As to a new encryption rewrites the copy.
+        let copy = path.with_extension("copy.pdf");
+        assert_eq!(
+            save_as(&path, None, &turn(&[]), &copy, Some("pw"), Signatures::Keep),
+            Err(SaveError::Signed)
+        );
+        assert!(!copy.exists());
+
+        // Rotating only appends to the file.
+        save(&path, &turn(&[(0, 90)]), None, Signatures::Keep).unwrap();
+        save(&path, &delete(&[1]), None, Signatures::Invalidate).unwrap();
+        assert_eq!(texts(&path, None), ["one", "three"]);
+        fs::remove_file(&path).unwrap();
     }
 }

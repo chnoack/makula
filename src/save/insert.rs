@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 
-use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
-use super::{Edits, INHERITABLE, inherited, load, page_ids};
+use super::{Edits, INHERITABLE, inherited, is_signature, load, page_ids};
 use crate::page::PageRef;
 
 /// Copy the pages of other files that `edits` inserts into `doc`.
@@ -64,8 +64,20 @@ pub(super) fn copy_pages(
         })
         .collect::<Result<_, _>>()?;
 
+    // A signature signs the bytes of its own file and would not verify in
+    // `doc`: only its look comes along, drawn into the page.
+    let signatures: Vec<(usize, ObjectId)> = wanted
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &page)| annotations(source, page).into_iter().map(move |a| (i, a)))
+        .filter(|&(_, annotation)| is_signature(source, annotation))
+        .collect();
+
     let fields = Fields::of(source, &wanted);
     let mut copier = Copier::new(source);
+    copier
+        .excluded
+        .extend(signatures.iter().map(|&(_, widget)| widget));
     // The page tree, the form fields of other pages and the structure tree
     // stay behind.
     copier
@@ -111,11 +123,36 @@ pub(super) fn copy_pages(
     }
     copier.finish(doc)?;
     for &page in &copies {
+        // Annotations left behind (signatures) became null.
+        if doc.get_dictionary(page).is_ok_and(|p| p.has(b"Annots")) {
+            array_mut(doc, page, "Annots")?.retain(|a| !matches!(a, Object::Null));
+        }
         for annotation in annotations(doc, page) {
             if let Ok(dict) = doc.get_dictionary_mut(annotation) {
                 dict.remove(b"StructParent");
             }
         }
+    }
+
+    let mut drawings: BTreeMap<ObjectId, String> = BTreeMap::new();
+    let mut appearances = Vec::new();
+    for &(index, widget) in &signatures {
+        let page = copies[index];
+        if let Some((appearance, content)) = draw_appearance(doc, &mut copier, page, widget)? {
+            appearances.push(appearance);
+            drawings.entry(page).or_default().push_str(&content);
+        }
+    }
+    copier.finish(doc)?;
+    for appearance in appearances {
+        // Appearance streams are form XObjects, whether they say so or not.
+        if let Ok(Object::Stream(stream)) = doc.get_object_mut(appearance) {
+            stream.dict.set("Type", Object::Name(b"XObject".to_vec()));
+            stream.dict.set("Subtype", Object::Name(b"Form".to_vec()));
+        }
+    }
+    for (page, content) in drawings {
+        append_content(doc, page, content)?;
     }
 
     merge_fields(doc, &mut copier, &fields)?;
@@ -242,9 +279,11 @@ impl Fields {
                 }
             }
         }
+        // Signatures stay behind (see `copy_pages`).
         let on_pages: BTreeSet<ObjectId> = pages
             .iter()
             .flat_map(|&page| annotations(source, page))
+            .filter(|&annotation| !is_signature(source, annotation))
             .collect();
         let mut used = BTreeSet::new();
         for &widget in on_pages.iter().filter(|w| parents.contains_key(w)) {
@@ -381,6 +420,142 @@ fn unique_name(name: &[u8], taken: &BTreeSet<Vec<u8>>) -> Vec<u8> {
         })
         .find(|candidate| !taken.contains(candidate))
         .expect("some suffix is free")
+}
+
+// ---- signatures ----
+
+/// Copy the normal appearance of the annotation `widget` of
+/// `copier.source` and add it to the resources of the copied `page`.
+/// Returns the copy and the content that draws it where the annotation
+/// was; `None` if it is hidden or has no appearance.
+fn draw_appearance(
+    doc: &mut Document,
+    copier: &mut Copier,
+    page: ObjectId,
+    widget: ObjectId,
+) -> Result<Option<(ObjectId, String)>, String> {
+    let source = copier.source;
+    let Ok(annotation) = source.get_dictionary(widget) else {
+        return Ok(None);
+    };
+    // Hidden (2) or NoView (32).
+    let flags = annotation.get(b"F").and_then(Object::as_i64).unwrap_or(0);
+    if flags & (2 | 32) != 0 {
+        return Ok(None);
+    }
+    let Some([x0, y0, x1, y1]) = numbers(source, annotation.get(b"Rect").ok()) else {
+        return Ok(None);
+    };
+    let (rx0, ry0, rw, rh) = (x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+    // The normal appearance: a stream, or one per state, chosen by `AS`.
+    let Some(normal) = get_dict(source, annotation, b"AP").and_then(|ap| ap.get(b"N").ok()) else {
+        return Ok(None);
+    };
+    let appearance = match source.dereference(normal) {
+        Ok((_, Object::Stream(_))) => normal,
+        Ok((_, Object::Dictionary(states))) => {
+            let state = annotation.get(b"AS").and_then(Object::as_name);
+            match state.and_then(|s| states.get(s)) {
+                Ok(appearance) => appearance,
+                Err(_) => return Ok(None),
+            }
+        }
+        _ => return Ok(None),
+    };
+    let Ok(stream) = source
+        .dereference(appearance)
+        .and_then(|(_, o)| o.as_stream())
+    else {
+        return Ok(None);
+    };
+    let Some([bx0, by0, bx1, by1]) = numbers(source, stream.dict.get(b"BBox").ok()) else {
+        return Ok(None);
+    };
+    let [a, b, c, d, e, f] =
+        numbers(source, stream.dict.get(b"Matrix").ok()).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    // The box the appearance covers, transformed by its matrix, is fitted
+    // into the annotation's rectangle (PDF 32000, 12.5.5).
+    let corners = [(bx0, by0), (bx0, by1), (bx1, by0), (bx1, by1)]
+        .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let left = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let right = corners
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let bottom = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let top = corners
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let (width, height) = (right - left, top - bottom);
+    // Invisible signatures have an empty rectangle.
+    if rw < 0.01 || rh < 0.01 || width < 1e-6 || height < 1e-6 {
+        return Ok(None);
+    }
+    let (sx, sy) = (rw / width, rh / height);
+    let (tx, ty) = (rx0 - left * sx, ry0 - bottom * sy);
+
+    let mut copy = appearance.clone();
+    copier.relink(doc, &mut copy);
+    let copy = match copy {
+        Object::Reference(id) => id,
+        Object::Stream(stream) => doc.add_object(stream),
+        _ => return Ok(None),
+    };
+    let resources = dict_object(doc, page, "Resources")?;
+    let xobjects = dict_object(doc, resources, "XObject")?;
+    let xobjects_dict = doc.get_dictionary(xobjects).map_err(|e| e.to_string())?;
+    let name = (1..)
+        .map(|n| format!("MakulaSignature{n}"))
+        .find(|name| !xobjects_dict.has(name.as_bytes()))
+        .expect("some name is free");
+    set(doc, xobjects, &name, Object::Reference(copy))?;
+    let content = format!("q {sx:.6} 0 0 {sy:.6} {tx:.6} {ty:.6} cm /{name} Do Q\n");
+    Ok(Some((copy, content)))
+}
+
+/// Draw `content` on `page`, after what is there, which keeps its graphics
+/// state to itself.
+fn append_content(doc: &mut Document, page: ObjectId, content: String) -> Result<(), String> {
+    let existing = doc
+        .get_dictionary(page)
+        .map_err(|e| e.to_string())?
+        .get(b"Contents")
+        .ok()
+        .cloned();
+    let mut streams = match existing {
+        Some(Object::Array(streams)) => streams,
+        Some(Object::Reference(id)) => match doc.get_object(id) {
+            Ok(Object::Array(streams)) => streams.clone(),
+            _ => vec![Object::Reference(id)],
+        },
+        _ => Vec::new(),
+    };
+    let open = doc.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
+    let close = doc.add_object(Stream::new(
+        Dictionary::new(),
+        format!("\nQ\n{content}").into_bytes(),
+    ));
+    streams.insert(0, Object::Reference(open));
+    streams.push(Object::Reference(close));
+    set(doc, page, "Contents", Object::Array(streams))
+}
+
+/// An array of `N` numbers, following references.
+fn numbers<const N: usize>(doc: &Document, object: Option<&Object>) -> Option<[f64; N]> {
+    let array = doc.dereference(object?).ok()?.1.as_array().ok()?;
+    if array.len() != N {
+        return None;
+    }
+    let mut numbers = [0.0; N];
+    for (number, item) in numbers.iter_mut().zip(array) {
+        *number = match doc.dereference(item).ok()?.1 {
+            Object::Integer(i) => *i as f64,
+            Object::Real(r) => *r,
+            _ => return None,
+        };
+    }
+    Some(numbers)
 }
 
 // ---- optional content ----
@@ -1390,5 +1565,115 @@ mod tests {
         assert!(!page.has(b"StructParents"));
         let annotation = deref(&doc, &array(&doc, page, "Annots")[0]);
         assert!(!annotation.has(b"StructParent"));
+    }
+
+    #[test]
+    fn signatures_leave_only_their_look() {
+        let (mut source, pages) = build(&[&text("signed")], Dictionary::new());
+        let appearance = source.add_object(Stream::new(
+            dictionary! { "BBox" => vec![0.into(), 0.into(), 50.into(), 20.into()] },
+            b"0 0 50 20 re f".to_vec(),
+        ));
+        let value = || {
+            dictionary! {
+                "Type" => "Sig", "Filter" => "Adobe.PPKLite",
+                "ByteRange" => vec![0.into(), 10.into(), 20.into(), 30.into()],
+                "Contents" => Object::String(vec![0; 8], StringFormat::Hexadecimal),
+            }
+        };
+        let signed = source.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Sig",
+            "T" => Object::string_literal("signed"), "V" => value(), "P" => pages[0],
+            "Rect" => vec![20.into(), 20.into(), 120.into(), 60.into()],
+            "AP" => dictionary! { "N" => appearance },
+        });
+        // Signed without a visible signature.
+        let invisible = source.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Sig",
+            "T" => Object::string_literal("invisible"), "V" => value(), "P" => pages[0],
+            "Rect" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+        });
+        // Still to be signed: stays a field.
+        let unsigned = source.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Sig",
+            "T" => Object::string_literal("sign here"), "P" => pages[0],
+            "Rect" => vec![20.into(), 120.into(), 120.into(), 160.into()],
+        });
+        let widgets = vec![signed.into(), invisible.into(), unsigned.into()];
+        set(
+            &mut source,
+            pages[0],
+            "Annots",
+            Object::Array(widgets.clone()),
+        )
+        .unwrap();
+        catalog_mut(&mut source).set(
+            "AcroForm",
+            dictionary! { "Fields" => widgets, "SigFlags" => 3 },
+        );
+        assert!(super::super::is_signed(&source));
+
+        let (mut doc, _) = build(&[&text("mine")], Dictionary::new());
+        let page = insert(&mut doc, &source, 0, "signatures");
+        assert!(!super::super::is_signed(&doc));
+        assert_eq!(count(&doc, |d| d.has_type(b"Sig")), 0);
+        let form = dict(&doc, doc.catalog().unwrap(), "AcroForm");
+        let fields = array(&doc, form, "Fields");
+        assert_eq!(fields.len(), 1);
+        assert_eq!(
+            deref(&doc, &fields[0]).get(b"T").unwrap().as_str().unwrap(),
+            b"sign here"
+        );
+        let page_dict = doc.get_dictionary(page).unwrap();
+        assert_eq!(array(&doc, page_dict, "Annots").len(), 1);
+
+        // The look is drawn where the signature was: 50 × 20 into 100 × 40.
+        let xobjects = dict(&doc, dict(&doc, page_dict, "Resources"), "XObject");
+        let drawn = xobjects
+            .get(b"MakulaSignature1")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        assert!(!xobjects.has(b"MakulaSignature2"));
+        let form_xobject = doc.get_object(drawn).unwrap().as_stream().unwrap();
+        assert!(named(&form_xobject.dict, "Subtype", "Form"));
+        let contents = array(&doc, page_dict, "Contents");
+        let last = doc
+            .get_object(contents.last().unwrap().as_reference().unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        let last = String::from_utf8_lossy(&last.content);
+        assert!(
+            last.contains("q 2.000000 0 0 2.000000 20.000000 20.000000 cm /MakulaSignature1 Do Q"),
+            "{last}"
+        );
+
+        // And Poppler shows it there.
+        let path = std::env::temp_dir().join(format!(
+            "makula-insert-{}-signature-look.pdf",
+            std::process::id()
+        ));
+        doc.clone().save(&path).unwrap();
+        let uri = gtk::glib::filename_to_uri(&path, None).unwrap();
+        let rendered = poppler::Document::from_file(&uri, None)
+            .unwrap()
+            .page(1)
+            .unwrap();
+        let mut surface = cairo::ImageSurface::create(cairo::Format::Rgb24, 200, 200).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.paint().unwrap();
+            rendered.render(&cr);
+        }
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap();
+        let pixel = |x: usize, y: usize| data[y * stride + x * 4];
+        // PDF y = 40 is 160 pixels from the top; y = 100 is outside.
+        assert_eq!(pixel(70, 160), 0, "inside the signature");
+        assert_eq!(pixel(70, 100), 255, "outside the signature");
+        drop(data);
+        fs::remove_file(&path).unwrap();
     }
 }

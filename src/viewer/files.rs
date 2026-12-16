@@ -12,7 +12,7 @@ use super::Viewer;
 use super::document::{LoadError, OpenDocument, load_pdf};
 use crate::layout::Zoom;
 use crate::page::PageRef;
-use crate::save;
+use crate::save::{self, SaveError, Signatures};
 use crate::selection::Selection;
 
 /// A folder for display, with the home folder shortened to `~`.
@@ -102,6 +102,11 @@ impl Viewer {
     /// Write unsaved changes into the PDF (nothing if there are none), then
     /// call `then` with whether there are no unsaved changes left.
     pub(super) fn save(&self, then: impl FnOnce(&Self, bool) + 'static) {
+        self.save_with(Signatures::Keep, then);
+    }
+
+    /// `save`, doing `signatures` if saving would invalidate them.
+    fn save_with(&self, signatures: Signatures, then: impl FnOnce(&Self, bool) + 'static) {
         let (file, name, edits, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
@@ -124,11 +129,23 @@ impl Viewer {
         };
 
         let job_password = password.clone();
-        let job = move || save::save(&path, &edits, job_password.as_deref());
+        let job = move || save::save(&path, &edits, job_password.as_deref(), signatures);
         self.write_in_background(name.clone(), job, move |viewer, result| {
-            if let Err(message) = result {
-                viewer.toast(&format!("Could not save “{name}”: {message}"));
-                return then(viewer, false);
+            match result {
+                Ok(()) => {}
+                Err(SaveError::Signed) => {
+                    return viewer.confirm_invalidating(&name, false, move |viewer, confirmed| {
+                        if confirmed {
+                            viewer.save_with(Signatures::Invalidate, then);
+                        } else {
+                            then(viewer, false);
+                        }
+                    });
+                }
+                Err(SaveError::Failed(message)) => {
+                    viewer.toast(&format!("Could not save “{name}”: {message}"));
+                    return then(viewer, false);
+                }
             }
             // Reload: the edits now live in the file itself.
             let index = viewer.current_page().unwrap_or(0);
@@ -141,14 +158,51 @@ impl Viewer {
         });
     }
 
+    /// Ask whether to save `name` although that invalidates its digital
+    /// signatures (in a `copy`, made with Save As), then call `then` with
+    /// the answer. A pending close waits for it.
+    fn confirm_invalidating(
+        &self,
+        name: &str,
+        copy: bool,
+        then: impl FnOnce(&Self, bool) + 'static,
+    ) {
+        self.0.close_after_save.set(false);
+        let body = if copy {
+            "Saving these changes rewrites the whole file, so the signatures in the copy \
+             will show as invalid. The original keeps its valid signatures."
+        } else {
+            "Saving these changes rewrites the whole file, so its signatures will show as \
+             invalid. To keep the signed original, use Save As instead."
+        };
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("“{name}” is digitally signed"))
+            .body(body)
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("save", "_Save Anyway")]);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Destructive);
+        let weak = self.weak();
+        dialog.choose(
+            Some(&self.0.window),
+            gio::Cancellable::NONE,
+            move |response| {
+                if let Some(viewer) = Self::upgrade(&weak) {
+                    then(&viewer, response == "save");
+                }
+            },
+        );
+    }
+
     /// Run `job`, which writes a file, on a worker thread so a large PDF never
     /// freezes the window; then `done` gets its result on the main thread.
     /// Meanwhile the document can still be read, but not changed or replaced.
-    fn write_in_background(
+    fn write_in_background<E: From<String> + Send + 'static>(
         &self,
         name: String,
-        job: impl FnOnce() -> Result<(), String> + Send + 'static,
-        done: impl FnOnce(&Self, Result<(), String>) + 'static,
+        job: impl FnOnce() -> Result<(), E> + Send + 'static,
+        done: impl FnOnce(&Self, Result<(), E>) + 'static,
     ) {
         self.0.saving.set(true);
         self.refresh();
@@ -171,7 +225,7 @@ impl Viewer {
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(job)
                 .await
-                .unwrap_or_else(|_| Err("the writer crashed".into()));
+                .unwrap_or_else(|_| Err(E::from("the writer crashed".to_owned())));
             // The window cannot close while saving, so the viewer is alive.
             let Some(viewer) = Self::upgrade(&weak) else {
                 return;
@@ -388,7 +442,7 @@ impl Viewer {
                     .then(|| password_row.text().to_string());
                 dialog.close();
                 if let Some(viewer) = Self::upgrade(&weak) {
-                    viewer.save_as_to(target, encrypt, false);
+                    viewer.save_as_to(target, encrypt, false, Signatures::Keep);
                 }
             });
         }
@@ -396,8 +450,15 @@ impl Viewer {
     }
 
     /// Save the document as `target`; asks first before replacing another
-    /// existing file unless `confirmed`.
-    fn save_as_to(&self, target: PathBuf, encrypt: Option<String>, confirmed: bool) {
+    /// existing file unless `confirmed`, and before invalidating signatures
+    /// unless `signatures` says so.
+    fn save_as_to(
+        &self,
+        target: PathBuf,
+        encrypt: Option<String>,
+        confirmed: bool,
+        signatures: Signatures,
+    ) {
         let (file, edits, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
@@ -438,7 +499,7 @@ impl Viewer {
                     if response == "replace"
                         && let Some(viewer) = Self::upgrade(&weak)
                     {
-                        viewer.save_as_to(target, encrypt, true);
+                        viewer.save_as_to(target, encrypt, true, signatures);
                     }
                 },
             );
@@ -447,19 +508,32 @@ impl Viewer {
 
         let new_file = gio::File::for_path(&target);
         let job_encrypt = encrypt.clone();
+        let job_target = target.clone();
         let job = move || {
             save::save_as(
                 &source,
                 password.as_deref(),
                 &edits,
-                &target,
+                &job_target,
                 job_encrypt.as_deref(),
+                signatures,
             )
         };
         self.write_in_background(name.clone(), job, move |viewer, result| {
-            if let Err(message) = result {
-                viewer.toast(&format!("Could not save “{name}”: {message}"));
-                return;
+            match result {
+                Ok(()) => {}
+                Err(SaveError::Signed) => {
+                    let copy = !same_file;
+                    return viewer.confirm_invalidating(&name, copy, move |viewer, confirmed| {
+                        if confirmed {
+                            viewer.save_as_to(target, encrypt, true, Signatures::Invalidate);
+                        }
+                    });
+                }
+                Err(SaveError::Failed(message)) => {
+                    viewer.toast(&format!("Could not save “{name}”: {message}"));
+                    return;
+                }
             }
             // From now on this window shows the new file.
             let index = viewer.current_page().unwrap_or(0);

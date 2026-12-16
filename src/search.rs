@@ -348,7 +348,7 @@ mod pdf_tests {
             rotations: vec![(crate::page::PageRef::own(0), 90)],
             ..Default::default()
         };
-        crate::save::save(&path, &edits, None).unwrap();
+        crate::save::save(&path, &edits, None, crate::save::Signatures::Keep).unwrap();
         let page = open(&path).page(0).unwrap();
         let found = find_on_page(&page, "needle");
         assert_eq!(found.len(), 1);
