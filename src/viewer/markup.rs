@@ -18,15 +18,30 @@ const MIN_SIZE: f64 = 2.0;
 const SWATCH_SIZE: i32 = 24;
 
 impl Viewer {
-    /// Fill in the popover offering a border color (its widget is created
-    /// and parented in `Viewer::new`, alongside the context menu): a row of
-    /// color swatches, and clearing `pending_markup` once it closes.
+    /// Fill in the popover (created and parented in `Viewer::new`,
+    /// alongside the context menu): a row of color swatches above a text
+    /// view, always present (so it reliably takes keyboard focus — see the
+    /// comment on `connect_map` below) rather than a child revealed inside
+    /// an already-open popover. Picking a color just recolors and hands
+    /// focus back to the text view, so typing continues; the markup is
+    /// only finalized once the popover actually closes, on Esc or a click
+    /// outside it (both handled by the popover itself).
     pub(super) fn setup_markup_popover(&self) {
         let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         swatches.set_margin_top(6);
         swatches.set_margin_bottom(6);
         swatches.set_margin_start(6);
         swatches.set_margin_end(6);
+
+        let text_view = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::Word)
+            .width_request(160)
+            .height_request(72)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
+
         for &(name, color) in &PALETTE {
             let button = gtk::Button::builder().tooltip_text(name).build();
             let swatch = gtk::DrawingArea::builder()
@@ -41,24 +56,65 @@ impl Viewer {
             });
             button.set_child(Some(&swatch));
             let weak = self.weak();
+            let view = text_view.clone();
             button.connect_clicked(move |_| {
                 if let Some(viewer) = Self::upgrade(&weak) {
                     viewer.choose_markup_color(color);
+                    view.grab_focus();
                 }
             });
             swatches.append(&button);
         }
-        self.0.markup_popover.set_child(Some(&swatches));
+
+        // `map` fires every time the popover (and so this always-visible
+        // child) is shown, which is the reliable point to grab focus — a
+        // widget invisible when a popover is *first* shown has been seen
+        // to never take keyboard focus afterwards on this backend, even on
+        // a direct click, which is why the text view's own visibility
+        // never changes; only the whole popover's does.
+        text_view.connect_map(|view| {
+            view.grab_focus();
+        });
+        let weak = self.weak();
+        text_view.buffer().connect_changed(move |buffer| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                let text = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string();
+                viewer.update_markup_text(text);
+            }
+        });
+
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        container.append(&swatches);
+        container.append(&text_view);
+        self.0.markup_popover.set_child(Some(&container));
 
         let weak = self.weak();
+        let view = text_view;
         self.0.markup_popover.connect_closed(move |_| {
             if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.sync_markups();
                 viewer.0.state.borrow_mut().pending_markup = None;
             }
+            view.buffer().set_text("");
         });
     }
 
-    /// Whether the color popover is open (so Esc and shortcuts leave it
+    /// Set the text of the markup the popover is offering, as the user
+    /// types it, and redraw; the sidebar only picks it up once the popover
+    /// closes (see `setup_markup_popover`), so typing stays cheap.
+    fn update_markup_text(&self, text: String) {
+        let index = self.0.state.borrow().pending_markup;
+        if let Some(index) = index
+            && let Some(doc) = self.0.state.borrow_mut().doc.as_mut()
+        {
+            doc.set_markup_text(index, text);
+        }
+        self.0.canvas.queue_draw();
+    }
+
+    /// Whether the markup popover is open (so Esc and shortcuts leave it
     /// alone instead of being intercepted globally).
     pub(super) fn markup_popover_visible(&self) -> bool {
         self.0.markup_popover.is_visible()
@@ -135,28 +191,35 @@ impl Viewer {
         self.show_markup_popover();
     }
 
-    /// Recolor the markup the popover was offered for, and dismiss it.
+    /// Recolor the markup the popover is offered for; the popover stays
+    /// open (its caller returns focus to the text view) until Esc or a
+    /// click outside it finalizes and closes it.
     fn choose_markup_color(&self, color: [f64; 3]) {
-        let index = self.0.state.borrow_mut().pending_markup.take();
-        if let Some(index) = index {
-            if let Some(doc) = self.0.state.borrow_mut().doc.as_mut() {
-                doc.recolor_markup(index, color);
-            }
-            self.sync_markups();
+        let index = self.0.state.borrow().pending_markup;
+        if let Some(index) = index
+            && let Some(doc) = self.0.state.borrow_mut().doc.as_mut()
+        {
+            doc.recolor_markup(index, color);
         }
-        self.0.markup_popover.popdown();
+        self.sync_markups();
         self.update_view();
     }
 
     /// Show the color popover next to the last pointer position (where the
     /// drag that just finished let go of the mouse button).
     fn show_markup_popover(&self) {
-        let Some((x, y)) = self.0.state.borrow().pointer else {
+        let Some(rect) = self.popover_anchor() else {
             return;
         };
-        let popover = &self.0.markup_popover;
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        popover.popup();
+        self.0.markup_popover.set_pointing_to(Some(&rect));
+        self.0.markup_popover.popup();
+    }
+
+    /// The rectangle, at the last pointer position, the markup popover
+    /// points to.
+    fn popover_anchor(&self) -> Option<gdk::Rectangle> {
+        let (x, y) = self.0.state.borrow().pointer?;
+        Some(gdk::Rectangle::new(x as i32, y as i32, 1, 1))
     }
 
     /// Show the markups in the thumbnails.

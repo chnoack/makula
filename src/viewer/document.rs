@@ -312,6 +312,18 @@ impl OpenDocument {
         }
     }
 
+    /// Set the text of the markup at `index` (as returned by `mark_up`), if
+    /// it is still the last one added — the only time the popover that
+    /// offers this is still open (undoing it, or drawing another, closes
+    /// it).
+    pub(super) fn set_markup_text(&mut self, index: usize, text: String) {
+        if index + 1 == self.markups.len()
+            && let Some((_, markup)) = self.markups.get_mut(index)
+        {
+            markup.text = text;
+        }
+    }
+
     pub(super) fn can_undo(&self) -> bool {
         !self.history.is_empty()
     }
@@ -360,7 +372,7 @@ impl OpenDocument {
         }
         let mut markups: Vec<(PageRef, Vec<Markup>)> = Vec::new();
         for &page in self.pages.as_slice() {
-            let on_page: Vec<Markup> = self.markups_on(page).copied().collect();
+            let on_page: Vec<Markup> = self.markups_on(page).cloned().collect();
             if !on_page.is_empty() {
                 markups.push((page, on_page));
             }
@@ -976,6 +988,7 @@ mod insert_tests {
             Markup {
                 rect: area,
                 color: markup::DEFAULT_COLOR,
+                text: String::new(),
             },
         );
         // Recoloring only takes while it is still the last one added (the
@@ -991,6 +1004,7 @@ mod insert_tests {
             Markup {
                 rect: beta,
                 color: markup::DEFAULT_COLOR,
+                text: String::new(),
             },
         );
         // No longer the last one added: this recolor is silently ignored.

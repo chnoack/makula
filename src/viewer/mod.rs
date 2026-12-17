@@ -82,7 +82,10 @@ struct Inner {
     stack: gtk::Stack,
     canvas: gtk::DrawingArea,
     context_menu: gtk::PopoverMenu,
-    /// Shown next to a just-drawn markup rectangle, to pick its border color.
+    /// Shown next to a just-drawn markup rectangle: a row of border-color
+    /// swatches above a text view, focused as soon as it is shown, for
+    /// typing a label into the rectangle. Closes (and commits the markup)
+    /// on Esc or a click outside it, both handled by the popover itself.
     markup_popover: gtk::Popover,
     toasts: adw::ToastOverlay,
     footer: Footer,

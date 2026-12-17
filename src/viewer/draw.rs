@@ -251,6 +251,7 @@ impl Viewer {
                 cr.fill_preserve().ok();
                 cr.set_source_rgb(r, g, b);
                 cr.stroke().ok();
+                draw_markup_text(cr, markup);
             }
             if let Some(dragged) = dragged_markup {
                 let [x1, y1, x2, y2] = dragged.rect;
@@ -391,4 +392,62 @@ impl Viewer {
             }
         });
     }
+}
+
+/// Draw `markup`'s text (if any) centered in its rectangle, word-wrapped:
+/// the block of lines vertically centered, each line horizontally centered
+/// on its own. `cr` is already translated, scaled and rotated into
+/// unrotated page-point space, the same space `markup.rect` is in; this
+/// only saves/restores around its own clip and font changes, leaving that
+/// transform alone. Only an approximation of what `crate::markup` draws
+/// into the saved PDF (a different, non-interactive font-metrics path):
+/// close enough for a live preview, not meant to match pixel-for-pixel.
+fn draw_markup_text(cr: &cairo::Context, markup: &Markup) {
+    if markup.text.is_empty() {
+        return;
+    }
+    let [x1, y1, x2, y2] = markup.rect;
+    let (w, h) = (x2 - x1, y2 - y1);
+    let avail_w = (w - 2.0 * markup::TEXT_PADDING).max(0.0);
+    let avail_h = (h - 2.0 * markup::TEXT_PADDING).max(0.0);
+
+    cr.save().ok();
+    cr.rectangle(x1, y1, w, h);
+    cr.clip();
+    cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    let [r, g, b] = markup.color;
+    cr.set_source_rgb(r, g, b);
+
+    // Shrink the font, rewrapping at each size, until every line fits the
+    // width and the whole block fits the height, or it hits the floor.
+    let mut size: f64 = markup::MAX_TEXT_SIZE;
+    let mut lines;
+    loop {
+        cr.set_font_size(size);
+        lines = markup::wrap_words(&markup.text, avail_w, |line| {
+            cr.text_extents(line).map(|e| e.width()).unwrap_or(0.0)
+        });
+        let widest = lines
+            .iter()
+            .filter_map(|line| cr.text_extents(line).ok())
+            .map(|extents| extents.width())
+            .fold(0.0_f64, f64::max);
+        let block_h = lines.len() as f64 * size * markup::LINE_SPACING;
+        if (widest <= avail_w && block_h <= avail_h) || size <= markup::MIN_TEXT_SIZE {
+            break;
+        }
+        size *= 0.9;
+    }
+
+    let line_height = size * markup::LINE_SPACING;
+    let block_h = lines.len() as f64 * line_height;
+    let ascent = cr.font_extents().map(|e| e.ascent()).unwrap_or(size * 0.8);
+    let mut y = y1 + (h - block_h) / 2.0 + ascent;
+    for line in &lines {
+        let line_w = cr.text_extents(line).map(|e| e.width()).unwrap_or(0.0);
+        cr.move_to(x1 + (w - line_w) / 2.0, y);
+        cr.show_text(line).ok();
+        y += line_height;
+    }
+    cr.restore().ok();
 }

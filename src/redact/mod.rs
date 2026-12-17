@@ -16,7 +16,7 @@
 
 mod check;
 mod cleanup;
-mod core_fonts;
+pub(crate) mod core_fonts;
 #[cfg(test)]
 mod corpus_tests;
 mod flatten;

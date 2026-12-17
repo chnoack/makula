@@ -322,8 +322,8 @@ impl Sidebar {
     /// Show `markups` on the thumbnails.
     pub fn set_markups(&self, markups: &[(PageRef, Markup)]) {
         let mut by_page: HashMap<PageRef, Vec<Markup>> = HashMap::new();
-        for &(page, markup) in markups {
-            by_page.entry(page).or_default().push(markup);
+        for (page, markup) in markups {
+            by_page.entry(*page).or_default().push(markup.clone());
         }
         if *self.state.markups.borrow() == by_page {
             return;
