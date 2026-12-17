@@ -127,7 +127,7 @@ impl Viewer {
         self.0.markup_popover.is_visible()
     }
 
-    /// Turn markup mode on or off, e.g. to cancel it (Esc, or pressing `d`
+    /// Turn markup mode on or off, e.g. to cancel it (Esc, or pressing `a`
     /// again) before using its one shot — unlike `stop_marking_up`, this
     /// also closes the popover, since there is then nothing pending for it
     /// to offer.
@@ -207,7 +207,7 @@ impl Viewer {
 
     /// Add the rectangle dragged, in the default color, then offer a
     /// choice of color in a popover next to it, and leave markup mode:
-    /// its one shot for this press of `d` is used up either way, drawn or
+    /// its one shot for this press of `a` is used up either way, drawn or
     /// not.
     pub(super) fn end_markup(&self) {
         let drag = self.0.state.borrow_mut().markup_drag.take();

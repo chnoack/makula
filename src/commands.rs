@@ -110,7 +110,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Navigation,
         description: "Next page",
         keys: &["Page Down", "Ctrl+F", "Space"],
-        footer: Some(("PgDn/^F", "Next")),
+        footer: None,
     },
     CommandInfo {
         command: Command::PrevPage,
@@ -118,7 +118,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Navigation,
         description: "Previous page",
         keys: &["Page Up", "Ctrl+B", "Shift+Space"],
-        footer: Some(("PgUp/^B", "Prev")),
+        footer: None,
     },
     CommandInfo {
         command: Command::FirstPage,
@@ -182,7 +182,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Zoom,
         description: "Zoom in",
         keys: &["+", "=", "Ctrl++"],
-        footer: Some(("+", "Zoom in")),
+        footer: Some(("+,-", "Zoom")),
     },
     CommandInfo {
         command: Command::ZoomOut,
@@ -190,7 +190,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Zoom,
         description: "Zoom out",
         keys: &["-", "Ctrl+-"],
-        footer: Some(("-", "Zoom out")),
+        footer: None,
     },
     CommandInfo {
         command: Command::ZoomFit,
@@ -214,7 +214,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Pages,
         description: "Rotate the current page (or the selected thumbnails) 90° clockwise",
         keys: &["r"],
-        footer: Some(("r", "Rotate")),
+        footer: Some(("l,r", "Rotate")),
     },
     CommandInfo {
         command: Command::RotatePageLeft,
@@ -262,15 +262,15 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Pages,
         description: "Redact: drag once over an area to remove it for good on saving (Esc to cancel)",
         keys: &["x"],
-        footer: None,
+        footer: Some(("x", "Redact")),
     },
     CommandInfo {
         command: Command::Markup,
         action: "markup",
         group: Group::Pages,
         description: "Mark: drag once to mark an area with a colored border, then pick its color (Esc to cancel)",
-        keys: &["d"],
-        footer: None,
+        keys: &["a"],
+        footer: Some(("a", "Annotate")),
     },
     CommandInfo {
         command: Command::Undo,
@@ -310,7 +310,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Selection,
         description: "Select all text on the current page",
         keys: &["v"],
-        footer: Some(("v", "Page")),
+        footer: Some(("v,V", "Select")),
     },
     CommandInfo {
         command: Command::SelectDocument,
@@ -318,7 +318,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Selection,
         description: "Select all text in the document",
         keys: &["V", "Ctrl+A"],
-        footer: Some(("V", "All")),
+        footer: None,
     },
     CommandInfo {
         command: Command::Copy,
@@ -493,7 +493,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Delete | Key::KP_Delete => Some(DeletePage),
         Key::Insert | Key::KP_Insert => Some(InsertPages),
         Key::x => Some(Redact),
-        Key::d => Some(Markup),
+        Key::a => Some(Markup),
         Key::u => Some(Undo),
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
@@ -590,7 +590,7 @@ mod tests {
         assert_eq!(for_key(Key::KP_Delete, none), Some(Command::DeletePage));
         assert_eq!(for_key(Key::Insert, none), Some(Command::InsertPages));
         assert_eq!(for_key(Key::x, none), Some(Command::Redact));
-        assert_eq!(for_key(Key::d, none), Some(Command::Markup));
+        assert_eq!(for_key(Key::a, none), Some(Command::Markup));
         assert_eq!(for_key(Key::u, none), Some(Command::Undo));
         assert_eq!(for_key(Key::z, primary_modifier()), Some(Command::Undo));
     }
