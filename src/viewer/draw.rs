@@ -13,6 +13,7 @@ use gtk::{cairo, glib};
 use super::Viewer;
 use crate::highlight::Highlight;
 use crate::layout::PageLayout;
+use crate::markup::{self, Markup};
 use crate::page::PageRef;
 use crate::redact::Redaction;
 use crate::render::device_scale;
@@ -226,6 +227,39 @@ impl Viewer {
                     cr.rectangle(x1, y1, x2 - x1, y2 - y1);
                 }
                 cr.fill().ok();
+            }
+            cr.restore().ok();
+        }
+
+        // ---- markups: a colored border around a faintly filled interior ----
+        let dragged_markup = state
+            .markup_drag
+            .map(|(a, b)| Markup::new(a, b, markup::DEFAULT_COLOR));
+        let marked: Vec<&Markup> = doc.markups_on(doc.current).collect();
+        if !marked.is_empty() || dragged_markup.is_some() {
+            let (w, h) = doc.page.size();
+            cr.save().ok();
+            cr.translate(layout.x, layout.y);
+            cr.scale(layout.scale, layout.scale);
+            cr.transform(rotation.matrix(w, h));
+            cr.set_line_width(markup::BORDER_WIDTH);
+            for markup in marked {
+                let [x1, y1, x2, y2] = markup.rect;
+                let [r, g, b] = markup.color;
+                cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+                cr.set_source_rgba(r, g, b, markup::FILL_ALPHA);
+                cr.fill_preserve().ok();
+                cr.set_source_rgb(r, g, b);
+                cr.stroke().ok();
+            }
+            if let Some(dragged) = dragged_markup {
+                let [x1, y1, x2, y2] = dragged.rect;
+                let [r, g, b] = dragged.color;
+                cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+                cr.set_source_rgba(r, g, b, markup::FILL_ALPHA);
+                cr.fill_preserve().ok();
+                cr.set_source_rgb(r, g, b);
+                cr.stroke().ok();
             }
             cr.restore().ok();
         }

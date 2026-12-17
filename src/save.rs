@@ -26,6 +26,7 @@ use lopdf::{
 };
 
 use crate::highlight::{self, Highlight};
+use crate::markup::{self, Markup};
 use crate::page::PageRef;
 use crate::redact::{self, Redaction};
 
@@ -50,6 +51,9 @@ pub struct Edits {
     /// Text to highlight in yellow, by page: appended, never rewriting what
     /// is already there.
     pub highlights: Vec<(PageRef, Vec<Highlight>)>,
+    /// Rectangles to mark with a colored border, by page: appended, never
+    /// rewriting what is already there.
+    pub markups: Vec<(PageRef, Vec<Markup>)>,
 }
 
 /// What to do when writing would invalidate digital signatures of the
@@ -123,6 +127,7 @@ impl Edits {
             && self.order.is_none()
             && self.redactions.is_empty()
             && self.highlights.is_empty()
+            && self.markups.is_empty()
             && self.rotations.iter().all(|(_, d)| d % 360 == 0)
     }
 
@@ -509,6 +514,7 @@ fn incremental(bytes: Vec<u8>, previous: Document, edits: &Edits) -> Result<Vec<
         doc.new_document.set_object(id, Object::Dictionary(dict));
     }
     apply_highlights_incrementally(&mut doc, &ids, edits)?;
+    apply_markups_incrementally(&mut doc, &ids, edits)?;
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| e.to_string())?;
     Ok(out)
@@ -531,6 +537,27 @@ fn apply_highlights_incrementally(
         let id = ids.get(*page)?;
         let size = highlight::page_size(&geometry, id);
         highlight::apply_incremental(doc, &geometry, id, size, highlights)?;
+    }
+    Ok(())
+}
+
+/// Append `edits.markups` to `doc` as incremental updates: new content
+/// streams and `ExtGState`s, nothing existing touched. Geometry is read from
+/// the file as it was before this save, cloned so it can be read while `doc`
+/// is written to.
+fn apply_markups_incrementally(
+    doc: &mut IncrementalDocument,
+    ids: &PageIds,
+    edits: &Edits,
+) -> Result<(), String> {
+    if edits.markups.is_empty() {
+        return Ok(());
+    }
+    let geometry = doc.get_prev_documents().clone();
+    for (page, markups) in &edits.markups {
+        let id = ids.get(*page)?;
+        let size = markup::page_size(&geometry, id);
+        markup::apply_incremental(doc, &geometry, id, size, markups)?;
     }
     Ok(())
 }
@@ -568,6 +595,11 @@ fn rewrite(
         let id = ids.get(*page)?;
         let size = highlight::page_size(&doc, id);
         highlight::apply_rewrite(&mut doc, id, size, highlights)?;
+    }
+    for (page, markups) in &edits.markups {
+        let id = ids.get(*page)?;
+        let size = markup::page_size(&doc, id);
+        markup::apply_rewrite(&mut doc, id, size, markups)?;
     }
     // Rotations add to the page's own: after flattening, which keeps it.
     let (order, rotations) = (ids.order(edits)?, ids.rotations(edits)?);

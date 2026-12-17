@@ -13,6 +13,7 @@ mod dialogs;
 mod footer;
 mod highlight;
 mod layout;
+mod markup;
 mod page;
 mod redact;
 mod render;

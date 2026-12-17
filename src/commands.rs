@@ -31,6 +31,7 @@ pub enum Command {
     DeletePage,
     InsertPages,
     Redact,
+    Markup,
     Undo,
     Search,
     SearchNext,
@@ -264,10 +265,18 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: None,
     },
     CommandInfo {
+        command: Command::Markup,
+        action: "markup",
+        group: Group::Pages,
+        description: "Mark: drag rectangles to mark areas with a colored border, then pick its color (again or Esc to stop)",
+        keys: &["d"],
+        footer: None,
+    },
+    CommandInfo {
         command: Command::Undo,
         action: "undo",
         group: Group::Pages,
-        description: "Undo the last page deletion, move, insertion or redaction (until saved)",
+        description: "Undo the last page deletion, move, insertion, redaction or markup (until saved)",
         keys: &["u", "Ctrl+Z"],
         footer: None,
     },
@@ -484,6 +493,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Delete | Key::KP_Delete => Some(DeletePage),
         Key::Insert | Key::KP_Insert => Some(InsertPages),
         Key::x => Some(Redact),
+        Key::d => Some(Markup),
         Key::u => Some(Undo),
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
@@ -580,6 +590,7 @@ mod tests {
         assert_eq!(for_key(Key::KP_Delete, none), Some(Command::DeletePage));
         assert_eq!(for_key(Key::Insert, none), Some(Command::InsertPages));
         assert_eq!(for_key(Key::x, none), Some(Command::Redact));
+        assert_eq!(for_key(Key::d, none), Some(Command::Markup));
         assert_eq!(for_key(Key::u, none), Some(Command::Undo));
         assert_eq!(for_key(Key::z, primary_modifier()), Some(Command::Undo));
     }
@@ -631,6 +642,7 @@ mod tests {
             Command::DeletePage,
             Command::InsertPages,
             Command::Redact,
+            Command::Markup,
             Command::Undo,
             Command::Search,
             Command::SearchNext,

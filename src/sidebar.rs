@@ -19,6 +19,7 @@ use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 
 use crate::highlight::Highlight;
+use crate::markup::Markup;
 use crate::page::PageRef;
 use crate::redact::Redaction;
 use crate::render::device_scale;
@@ -86,6 +87,8 @@ struct State {
     redactions: RefCell<HashMap<PageRef, Vec<Redaction>>>,
     /// Text highlighted in yellow when saving, by page.
     highlights: RefCell<HashMap<PageRef, Vec<Highlight>>>,
+    /// Rectangles marked with a colored border when saving, by page.
+    markups: RefCell<HashMap<PageRef, Vec<Markup>>>,
     cache: RefCell<HashMap<PageRef, Thumb>>,
     pending: RefCell<VecDeque<PageRef>>,
     /// Drawing areas currently bound to a page.
@@ -305,6 +308,27 @@ impl Sidebar {
             return;
         }
         self.state.highlights.replace(by_page);
+        for area in self
+            .state
+            .bound
+            .borrow()
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+        {
+            area.queue_draw();
+        }
+    }
+
+    /// Show `markups` on the thumbnails.
+    pub fn set_markups(&self, markups: &[(PageRef, Markup)]) {
+        let mut by_page: HashMap<PageRef, Vec<Markup>> = HashMap::new();
+        for &(page, markup) in markups {
+            by_page.entry(page).or_default().push(markup);
+        }
+        if *self.state.markups.borrow() == by_page {
+            return;
+        }
+        self.state.markups.replace(by_page);
         for area in self
             .state
             .bound
@@ -634,6 +658,28 @@ fn draw_thumb(
                 cr.rectangle(x1, y1, x2 - x1, y2 - y1);
             }
             cr.fill().ok();
+        }
+        cr.restore().ok();
+    }
+
+    // Pending markups, as they will look.
+    if let (Some(markups), Some((pw, ph))) =
+        (state.markups.borrow().get(&page), state.page_size(page))
+    {
+        let (rw, _) = rotation.size(pw, ph);
+        let f = w / rw;
+        cr.save().ok();
+        cr.scale(f, f);
+        cr.transform(rotation.matrix(pw, ph));
+        cr.set_line_width(crate::markup::BORDER_WIDTH);
+        for markup in markups {
+            let [x1, y1, x2, y2] = markup.rect;
+            let [r, g, b] = markup.color;
+            cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+            cr.set_source_rgba(r, g, b, crate::markup::FILL_ALPHA);
+            cr.fill_preserve().ok();
+            cr.set_source_rgb(r, g, b);
+            cr.stroke().ok();
         }
         cr.restore().ok();
     }

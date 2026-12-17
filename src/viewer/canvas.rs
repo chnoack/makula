@@ -78,8 +78,14 @@ impl Viewer {
         drag.connect_drag_begin(move |_, x, y| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.0.canvas.grab_focus();
-                if viewer.0.state.borrow().redacting {
+                let (redacting, marking_up) = {
+                    let state = viewer.0.state.borrow();
+                    (state.redacting, state.marking_up)
+                };
+                if redacting {
                     viewer.begin_redaction(x, y);
+                } else if marking_up {
+                    viewer.begin_markup(x, y);
                 } else {
                     viewer.begin_selection(x, y);
                 }
@@ -88,8 +94,14 @@ impl Viewer {
         let weak = self.weak();
         drag.connect_drag_update(move |gesture, dx, dy| {
             if let (Some(viewer), Some((x, y))) = (Self::upgrade(&weak), gesture.start_point()) {
-                if viewer.0.state.borrow().redacting {
+                let (redacting, marking_up) = {
+                    let state = viewer.0.state.borrow();
+                    (state.redacting, state.marking_up)
+                };
+                if redacting {
                     viewer.update_redaction(x + dx, y + dy);
+                } else if marking_up {
+                    viewer.update_markup(x + dx, y + dy);
                 } else {
                     viewer.update_selection(x + dx, y + dy);
                 }
@@ -98,8 +110,14 @@ impl Viewer {
         let weak = self.weak();
         drag.connect_drag_end(move |_, _, _| {
             if let Some(viewer) = Self::upgrade(&weak) {
-                if viewer.0.state.borrow().redacting {
+                let (redacting, marking_up) = {
+                    let state = viewer.0.state.borrow();
+                    (state.redacting, state.marking_up)
+                };
+                if redacting {
                     viewer.end_redaction();
+                } else if marking_up {
+                    viewer.end_markup();
                 } else {
                     viewer.end_selection();
                 }
@@ -165,11 +183,14 @@ impl Viewer {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.0.state.borrow_mut().pointer = Some((x, y));
                 let over_page = viewer.layout().is_some_and(|l| l.contains(x, y));
-                let redacting = viewer.0.state.borrow().redacting;
+                let drawing = {
+                    let state = viewer.0.state.borrow();
+                    state.redacting || state.marking_up
+                };
                 viewer
                     .0
                     .canvas
-                    .set_cursor_from_name(Some(match (over_page, redacting) {
+                    .set_cursor_from_name(Some(match (over_page, drawing) {
                         (true, true) => "crosshair",
                         (true, false) => "text",
                         (false, _) => "default",

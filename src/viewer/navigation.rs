@@ -256,8 +256,10 @@ impl Viewer {
     /// Undo the last page deletion, move or insertion.
     pub(super) fn undo(&self) {
         if self.edit_pages(|doc| doc.undo().then_some(())).is_some() {
+            self.0.markup_popover.popdown();
             self.sync_redactions();
             self.sync_highlights();
+            self.sync_markups();
             self.update_view();
         }
     }

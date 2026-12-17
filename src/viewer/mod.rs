@@ -25,6 +25,7 @@ mod draw;
 mod files;
 mod find;
 mod highlight;
+mod markup;
 mod navigation;
 mod redact;
 
@@ -64,6 +65,13 @@ struct State {
     redacting: bool,
     /// The redaction being dragged: its corners in page points.
     redact_drag: Option<((f64, f64), (f64, f64))>,
+    /// Dragging draws a rectangle markup instead of selecting text.
+    marking_up: bool,
+    /// The markup rectangle being dragged: its corners in page points.
+    markup_drag: Option<((f64, f64), (f64, f64))>,
+    /// The markup just drawn, waiting for a color choice in the popover
+    /// (its index in `OpenDocument::markups`).
+    pending_markup: Option<usize>,
 }
 
 /// The window's widgets and state, shared by all signal handlers.
@@ -74,6 +82,8 @@ struct Inner {
     stack: gtk::Stack,
     canvas: gtk::DrawingArea,
     context_menu: gtk::PopoverMenu,
+    /// Shown next to a just-drawn markup rectangle, to pick its border color.
+    markup_popover: gtk::Popover,
     toasts: adw::ToastOverlay,
     footer: Footer,
     split: adw::OverlaySplitView,
@@ -170,12 +180,17 @@ impl Viewer {
         context_menu.set_has_arrow(false);
         context_menu.set_halign(gtk::Align::Start);
 
+        let markup_popover = gtk::Popover::new();
+        markup_popover.set_parent(&canvas);
+        markup_popover.set_autohide(true);
+
         let viewer = Viewer(Rc::new(Inner {
             window,
             title,
             stack,
             canvas,
             context_menu,
+            markup_popover,
             toasts,
             footer,
             split,
@@ -214,6 +229,7 @@ impl Viewer {
         viewer.setup_actions();
         viewer.setup_keyboard();
         viewer.setup_canvas();
+        viewer.setup_markup_popover();
         viewer.setup_drop();
         viewer.refresh();
 
@@ -284,6 +300,7 @@ impl Viewer {
             if in_search
                 || viewer.0.window.visible_dialog().is_some()
                 || viewer.0.context_menu.is_visible()
+                || viewer.markup_popover_visible()
             {
                 return glib::Propagation::Proceed;
             }
@@ -375,8 +392,15 @@ impl Viewer {
                 let on = self.0.state.borrow().redacting;
                 self.set_redacting(!on);
             }
-            // Esc leaves redact mode first.
+            Command::Markup => {
+                let on = self.0.state.borrow().marking_up;
+                self.set_marking_up(!on);
+            }
+            // Esc leaves redact or markup mode first.
             Command::ClearSelection if self.0.state.borrow().redacting => self.set_redacting(false),
+            Command::ClearSelection if self.0.state.borrow().marking_up => {
+                self.set_marking_up(false)
+            }
             Command::ClearSelection if self.0.search_bar.is_search_mode() => {
                 self.close_search_bar()
             }
@@ -528,10 +552,16 @@ impl Viewer {
             .iter()
             .filter(|(page, _)| doc.pages.position_of(*page).is_some())
             .count();
+        let pending_markups = doc
+            .markups
+            .iter()
+            .filter(|(page, _)| doc.pages.position_of(*page).is_some())
+            .count();
         let status = match (search_status, &state.search) {
             _ if state.redacting => {
                 "Redact: drag over what to remove when saving · x or Esc to stop".to_owned()
             }
+            _ if state.marking_up => "Mark: drag to mark an area · d or Esc to stop".to_owned(),
             (Some(found), Some(search)) if state.selection.is_none() => {
                 format!("“{}”: {found}", search.query)
             }
@@ -542,6 +572,10 @@ impl Viewer {
             _ if state.selection.is_none() && pending_highlights > 0 => match pending_highlights {
                 1 => "1 highlight to save".to_owned(),
                 n => format!("{n} highlights to save"),
+            },
+            _ if state.selection.is_none() && pending_markups > 0 => match pending_markups {
+                1 => "1 mark to save".to_owned(),
+                n => format!("{n} marks to save"),
             },
             _ => state.selection.describe(doc.pages.as_slice()),
         };
@@ -577,6 +611,7 @@ impl Viewer {
             Command::ClearSelection => {
                 !state.selection.is_none()
                     || state.redacting
+                    || state.marking_up
                     || self.0.split.shows_sidebar()
                     || self.0.search_bar.is_search_mode()
                     || state.search.is_some()
@@ -587,6 +622,7 @@ impl Viewer {
             Command::Open
             | Command::InsertPages
             | Command::Redact
+            | Command::Markup
             | Command::Save
             | Command::SaveAs
             | Command::RotatePageRight
@@ -760,6 +796,7 @@ fn context_menu_model() -> gio::Menu {
             ("Rotate All Pages Right", Command::RotateAllRight),
             ("Insert Pages From File…", Command::InsertPages),
             ("Redact Areas", Command::Redact),
+            ("Mark Areas", Command::Markup),
         ],
         &[
             ("Save Changes", Command::Save),

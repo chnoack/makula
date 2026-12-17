@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::highlight::Highlight;
+use crate::markup::Markup;
 use crate::page::PageRef;
 use crate::redact::Redaction;
 use crate::rotation::Rotation;
@@ -39,6 +40,8 @@ pub(super) struct OpenDocument {
     pub(super) redactions: Vec<(PageRef, Redaction)>,
     /// Text highlighted in yellow, permanently, on saving.
     pub(super) highlights: Vec<(PageRef, Highlight)>,
+    /// Rectangles marked with a colored border, permanently, on saving.
+    pub(super) markups: Vec<(PageRef, Markup)>,
     /// What undo takes back, the last change last.
     history: Vec<Change>,
     /// The password the document was opened with (encrypted PDFs only),
@@ -59,6 +62,8 @@ enum Change {
     Redaction,
     /// The last of `highlights` added.
     Highlight,
+    /// The last of `markups` added.
+    Markup,
 }
 
 /// A file pages were inserted from.
@@ -156,6 +161,7 @@ impl OpenDocument {
             rotations: HashMap::new(),
             redactions: Vec::new(),
             highlights: Vec::new(),
+            markups: Vec::new(),
             history: Vec::new(),
             password: password.map(str::to_owned),
         })
@@ -279,17 +285,45 @@ impl OpenDocument {
             .map(|(_, h)| h)
     }
 
+    /// Mark `markup` on `page` when saving. Returns its index in `markups`,
+    /// to recolor it later (the popover shown right after drawing it).
+    pub(super) fn mark_up(&mut self, page: PageRef, markup: Markup) -> usize {
+        self.markups.push((page, markup));
+        self.history.push(Change::Markup);
+        self.markups.len() - 1
+    }
+
+    /// The markups on `page`.
+    pub(super) fn markups_on(&self, page: PageRef) -> impl Iterator<Item = &Markup> {
+        self.markups
+            .iter()
+            .filter(move |(p, _)| *p == page)
+            .map(|(_, m)| m)
+    }
+
+    /// Recolor the markup at `index` (as returned by `mark_up`), if it is
+    /// still the last one added — the only time the popover that offers
+    /// this is still open (undoing it, or drawing another, closes it).
+    pub(super) fn recolor_markup(&mut self, index: usize, color: [f64; 3]) {
+        if index + 1 == self.markups.len()
+            && let Some((_, markup)) = self.markups.get_mut(index)
+        {
+            markup.color = color;
+        }
+    }
+
     pub(super) fn can_undo(&self) -> bool {
         !self.history.is_empty()
     }
 
-    /// Undo the last deletion, move, insertion, redaction or highlight, and
-    /// show the page it was about.
+    /// Undo the last deletion, move, insertion, redaction, highlight or
+    /// markup, and show the page it was about.
     pub(super) fn undo(&mut self) -> bool {
         let page = match self.history.pop() {
             Some(Change::Pages) => self.pages.undo(),
             Some(Change::Redaction) => self.redactions.pop().map(|(page, _)| page),
             Some(Change::Highlight) => self.highlights.pop().map(|(page, _)| page),
+            Some(Change::Markup) => self.markups.pop().map(|(page, _)| page),
             None => None,
         };
         let Some(page) = page else {
@@ -324,6 +358,13 @@ impl OpenDocument {
                 highlights.push((page, on_page));
             }
         }
+        let mut markups: Vec<(PageRef, Vec<Markup>)> = Vec::new();
+        for &page in self.pages.as_slice() {
+            let on_page: Vec<Markup> = self.markups_on(page).copied().collect();
+            if !on_page.is_empty() {
+                markups.push((page, on_page));
+            }
+        }
         Edits {
             rotations,
             deleted: self.pages.deleted(self.document.n_pages()),
@@ -331,6 +372,7 @@ impl OpenDocument {
             imports: self.imports.iter().map(|i| i.source.clone()).collect(),
             redactions,
             highlights,
+            markups,
         }
     }
 
@@ -914,6 +956,76 @@ mod insert_tests {
             .filter(|d| d.get(b"BM").and_then(|bm| bm.as_name()).ok() == Some(b"Multiply"))
             .count();
         assert_eq!(blend_modes, 2, "one graphics state per highlighted page");
+
+        let _ = std::fs::remove_file(own);
+    }
+
+    #[test]
+    fn markups_are_recolored_undone_in_turn_and_saved_incrementally() {
+        use crate::markup::{self, Markup};
+
+        let own = pdf("markup-own", &["alpha secret", "beta"]);
+        let original = std::fs::read(&own).unwrap();
+        let mut doc = OpenDocument::load(&gio::File::for_path(&own), None)
+            .ok()
+            .unwrap();
+
+        let area = find(&doc.page, "secret");
+        let index = doc.mark_up(
+            PageRef::own(0),
+            Markup {
+                rect: area,
+                color: markup::DEFAULT_COLOR,
+            },
+        );
+        // Recoloring only takes while it is still the last one added (the
+        // popover is only offered right after drawing it).
+        let blue = [0.15, 0.4, 0.85];
+        doc.recolor_markup(index, blue);
+        assert_eq!(doc.markups[index].1.color, blue);
+
+        doc.show(PageRef::own(1));
+        let beta = find(&doc.page, "beta");
+        doc.mark_up(
+            PageRef::own(1),
+            Markup {
+                rect: beta,
+                color: markup::DEFAULT_COLOR,
+            },
+        );
+        // No longer the last one added: this recolor is silently ignored.
+        doc.recolor_markup(index, [0.0; 3]);
+        assert_eq!(doc.markups[index].1.color, blue);
+
+        let edits = doc.edits();
+        assert_eq!(edits.markups.len(), 2);
+
+        assert!(doc.undo());
+        assert_eq!(doc.markups.len(), 1);
+        assert_eq!(doc.current, PageRef::own(1));
+        assert!(doc.is_edited());
+
+        // Saving the original (two-markup) edits only appends to the file.
+        save::save(&own, &edits, None, Signatures::Keep).unwrap();
+        let saved_bytes = std::fs::read(&own).unwrap();
+        assert!(saved_bytes.starts_with(&original), "incremental update");
+        assert!(saved_bytes.len() > original.len());
+
+        let uri = gtk::glib::filename_to_uri(&own, None).unwrap();
+        let saved = poppler::Document::from_file(&uri, None).unwrap();
+        assert_eq!(saved.n_pages(), 2);
+        // The text itself is untouched by marking it up.
+        assert_eq!(saved.page(0).unwrap().text().unwrap().trim(), "alpha secret");
+        assert_eq!(saved.page(1).unwrap().text().unwrap().trim(), "beta");
+
+        let loaded = lopdf::Document::load_mem(&saved_bytes).unwrap();
+        let markup_gstates: usize = loaded
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter(|d| d.get(b"CA").and_then(|ca| ca.as_float()).ok() == Some(1.0))
+            .count();
+        assert_eq!(markup_gstates, 2, "one graphics state per marked-up page");
 
         let _ = std::fs::remove_file(own);
     }

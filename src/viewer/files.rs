@@ -292,9 +292,14 @@ impl Viewer {
             state.search_generation += 1;
             state.redacting = false;
             state.redact_drag = None;
+            state.marking_up = false;
+            state.markup_drag = None;
+            state.pending_markup = None;
         }
         self.0.sidebar.set_redactions(&[]);
         self.0.sidebar.set_highlights(&[]);
+        self.0.sidebar.set_markups(&[]);
+        self.0.markup_popover.popdown();
         self.0.rendered.replace(None);
         self.0.render_jobs.borrow_mut().reset();
         self.update_view();

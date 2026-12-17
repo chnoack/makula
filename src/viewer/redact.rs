@@ -31,7 +31,12 @@ impl Viewer {
             if on {
                 state.selection = Selection::None;
                 state.drag = None;
+                state.marking_up = false;
+                state.markup_drag = None;
             }
+        }
+        if on {
+            self.0.markup_popover.popdown();
         }
         self.0
             .canvas
