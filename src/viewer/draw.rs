@@ -414,7 +414,11 @@ fn draw_markup_text(cr: &cairo::Context, markup: &Markup) {
     cr.save().ok();
     cr.rectangle(x1, y1, w, h);
     cr.clip();
-    cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.select_font_face(
+        "sans-serif",
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Normal,
+    );
     let [r, g, b] = markup.color;
     cr.set_source_rgb(r, g, b);
 

@@ -82,11 +82,17 @@ struct Inner {
     stack: gtk::Stack,
     canvas: gtk::DrawingArea,
     context_menu: gtk::PopoverMenu,
-    /// Shown next to a just-drawn markup rectangle: a row of border-color
-    /// swatches above a text view, focused as soon as it is shown, for
-    /// typing a label into the rectangle. Closes (and commits the markup)
-    /// on Esc or a click outside it, both handled by the popover itself.
+    /// Shown next to a markup rectangle just drawn, or clicked again in
+    /// markup mode to edit it: a row of border-color swatches and a delete
+    /// button above `markup_text_view`, focused as soon as it is shown,
+    /// for typing a label into the rectangle. Closes (and commits the
+    /// markup) on Esc or a click outside it, both handled by the popover
+    /// itself.
     markup_popover: gtk::Popover,
+    /// `markup_popover`'s text view, kept here (rather than only local to
+    /// `Viewer::setup_markup_popover`) so editing an already-drawn markup
+    /// can fill it with that markup's current text before showing it.
+    markup_text_view: gtk::TextView,
     toasts: adw::ToastOverlay,
     footer: Footer,
     split: adw::OverlaySplitView,
@@ -187,6 +193,15 @@ impl Viewer {
         markup_popover.set_parent(&canvas);
         markup_popover.set_autohide(true);
 
+        let markup_text_view = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::Word)
+            .width_request(160)
+            .height_request(72)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
+
         let viewer = Viewer(Rc::new(Inner {
             window,
             title,
@@ -194,6 +209,7 @@ impl Viewer {
             canvas,
             context_menu,
             markup_popover,
+            markup_text_view,
             toasts,
             footer,
             split,

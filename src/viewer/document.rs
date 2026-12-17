@@ -285,8 +285,10 @@ impl OpenDocument {
             .map(|(_, h)| h)
     }
 
-    /// Mark `markup` on `page` when saving. Returns its index in `markups`,
-    /// to recolor it later (the popover shown right after drawing it).
+    /// Mark `markup` on `page` when saving. Returns its index in
+    /// `markups`, to recolor it, retext it or delete it later: right after
+    /// drawing it, or any time before the document is saved, by clicking
+    /// it again in markup mode.
     pub(super) fn mark_up(&mut self, page: PageRef, markup: Markup) -> usize {
         self.markups.push((page, markup));
         self.history.push(Change::Markup);
@@ -301,27 +303,60 @@ impl OpenDocument {
             .map(|(_, m)| m)
     }
 
-    /// Recolor the markup at `index` (as returned by `mark_up`), if it is
-    /// still the last one added — the only time the popover that offers
-    /// this is still open (undoing it, or drawing another, closes it).
+    /// Recolor the markup at `index` (as returned by `mark_up`): while
+    /// drawing it, or later, reopened by clicking it in markup mode.
     pub(super) fn recolor_markup(&mut self, index: usize, color: [f64; 3]) {
-        if index + 1 == self.markups.len()
-            && let Some((_, markup)) = self.markups.get_mut(index)
-        {
+        if let Some((_, markup)) = self.markups.get_mut(index) {
             markup.color = color;
         }
     }
 
-    /// Set the text of the markup at `index` (as returned by `mark_up`), if
-    /// it is still the last one added — the only time the popover that
-    /// offers this is still open (undoing it, or drawing another, closes
-    /// it).
+    /// Set the text of the markup at `index` (as returned by `mark_up`),
+    /// same as `recolor_markup`.
     pub(super) fn set_markup_text(&mut self, index: usize, text: String) {
-        if index + 1 == self.markups.len()
-            && let Some((_, markup)) = self.markups.get_mut(index)
-        {
+        if let Some((_, markup)) = self.markups.get_mut(index) {
             markup.text = text;
         }
+    }
+
+    /// The index (as `mark_up` returns) of the topmost markup on `page`
+    /// containing `point`, to click an already-drawn one and edit it
+    /// instead of starting a new drag; `None` if none does.
+    pub(super) fn markup_at(&self, page: PageRef, point: (f64, f64)) -> Option<usize> {
+        let (x, y) = point;
+        self.markups
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, (p, m))| {
+                let [x1, y1, x2, y2] = m.rect;
+                (*p == page && (x1..=x2).contains(&x) && (y1..=y2).contains(&y)).then_some(i)
+            })
+    }
+
+    /// Delete the markup at `index` outright, not only if it is the last
+    /// added, along with its matching `history` entry: `Change::Markup`
+    /// entries are pushed in the same order as `markups`, so the
+    /// `index`-th one (from the start) is this markup's — removing it
+    /// keeps the two in step, so a later, unrelated Undo still only takes
+    /// back the most recent remaining change, not one that no longer
+    /// exists.
+    pub(super) fn delete_markup(&mut self, index: usize) -> Option<PageRef> {
+        if index >= self.markups.len() {
+            return None;
+        }
+        let (page, _) = self.markups.remove(index);
+        if let Some(pos) = self
+            .history
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c == Change::Markup)
+            .nth(index)
+            .map(|(pos, _)| pos)
+        {
+            self.history.remove(pos);
+        }
+        Some(page)
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -991,8 +1026,6 @@ mod insert_tests {
                 text: String::new(),
             },
         );
-        // Recoloring only takes while it is still the last one added (the
-        // popover is only offered right after drawing it).
         let blue = [0.15, 0.4, 0.85];
         doc.recolor_markup(index, blue);
         assert_eq!(doc.markups[index].1.color, blue);
@@ -1007,9 +1040,11 @@ mod insert_tests {
                 text: String::new(),
             },
         );
-        // No longer the last one added: this recolor is silently ignored.
-        doc.recolor_markup(index, [0.0; 3]);
-        assert_eq!(doc.markups[index].1.color, blue);
+        // No longer the last one added, but still editable by clicking it
+        // again in markup mode: not just right after drawing it.
+        let green = [0.15, 0.65, 0.25];
+        doc.recolor_markup(index, green);
+        assert_eq!(doc.markups[index].1.color, green);
 
         let edits = doc.edits();
         assert_eq!(edits.markups.len(), 2);
@@ -1040,6 +1075,60 @@ mod insert_tests {
             .filter(|d| d.get(b"CA").and_then(|ca| ca.as_float()).ok() == Some(1.0))
             .count();
         assert_eq!(markup_gstates, 2, "one graphics state per marked-up page");
+
+        let _ = std::fs::remove_file(own);
+    }
+
+    #[test]
+    fn deletes_a_markup_directly_and_keeps_undo_in_step() {
+        use crate::markup::{self, Markup};
+
+        let own = pdf("markup-delete", &["alpha", "beta"]);
+        let mut doc = OpenDocument::load(&gio::File::for_path(&own), None)
+            .ok()
+            .unwrap();
+
+        // Literal, clearly separated rectangles: `pdf()` draws every page's
+        // text at the same spot, so rectangles from `find()` would overlap
+        // across pages and not exercise the per-page filter below.
+        let a_rect = [10.0, 10.0, 50.0, 50.0];
+        let a = doc.mark_up(
+            PageRef::own(0),
+            Markup {
+                rect: a_rect,
+                color: markup::DEFAULT_COLOR,
+                text: String::new(),
+            },
+        );
+        doc.show(PageRef::own(1));
+        let b_rect = [200.0, 200.0, 240.0, 240.0];
+        doc.mark_up(
+            PageRef::own(1),
+            Markup {
+                rect: b_rect,
+                color: markup::DEFAULT_COLOR,
+                text: String::new(),
+            },
+        );
+
+        // A point inside `a`'s rectangle finds it; elsewhere on the same
+        // page, or the same point on a different page, finds nothing.
+        let inside_a = ((a_rect[0] + a_rect[2]) / 2.0, (a_rect[1] + a_rect[3]) / 2.0);
+        assert_eq!(doc.markup_at(PageRef::own(0), inside_a), Some(a));
+        assert_eq!(doc.markup_at(PageRef::own(0), (0.0, 0.0)), None);
+        assert_eq!(doc.markup_at(PageRef::own(1), inside_a), None);
+
+        // Deleting `a` directly (not through undo) removes it outright...
+        assert_eq!(doc.delete_markup(a), Some(PageRef::own(0)));
+        assert_eq!(doc.markups.len(), 1);
+
+        // ...and keeps `history` in step with `markups`: the one change
+        // left is `b`'s, so Undo takes that back, not a stale entry for
+        // the `a` that direct deletion already removed.
+        assert!(doc.undo());
+        assert!(doc.markups.is_empty());
+        assert_eq!(doc.current, PageRef::own(1));
+        assert!(!doc.can_undo());
 
         let _ = std::fs::remove_file(own);
     }

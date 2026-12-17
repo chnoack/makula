@@ -103,7 +103,11 @@ impl Existing {
     fn of(doc: &Document, page: ObjectId) -> Self {
         let gs_names = resource_names(doc, page, b"ExtGState");
         let font_names = resource_names(doc, page, b"Font");
-        let contents = match doc.get_dictionary(page).ok().and_then(|p| p.get(b"Contents").ok()) {
+        let contents = match doc
+            .get_dictionary(page)
+            .ok()
+            .and_then(|p| p.get(b"Contents").ok())
+        {
             Some(Object::Array(items)) => items.clone(),
             Some(obj @ Object::Reference(id)) => match doc.get_object(*id) {
                 Ok(Object::Array(items)) => items.clone(),
@@ -195,7 +199,11 @@ fn text_width(bytes: &[u8], size: f64) -> f64 {
 /// blank paragraph stays a blank line. Generic over `width_of` so both the
 /// saved PDF's text (exact Helvetica metrics, below) and `viewer/draw.rs`'s
 /// live preview (approximate cairo metrics) wrap the same way.
-pub(crate) fn wrap_words(text: &str, avail_w: f64, mut width_of: impl FnMut(&str) -> f64) -> Vec<String> {
+pub(crate) fn wrap_words(
+    text: &str,
+    avail_w: f64,
+    mut width_of: impl FnMut(&str) -> f64,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
         if paragraph.split_whitespace().next().is_none() {
@@ -237,13 +245,24 @@ fn wrap_text(text: &str, size: f64, avail_w: f64) -> Vec<Vec<u8>> {
 /// inside it, the block is then vertically centered and clipped to the
 /// rectangle, and each line is horizontally centered within it
 /// independently.
-fn text_bytes(x1: f64, y1: f64, x2: f64, y2: f64, text: &str, font_name: &str, color: [f64; 3]) -> Vec<u8> {
+fn text_bytes(
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    text: &str,
+    font_name: &str,
+    color: [f64; 3],
+) -> Vec<u8> {
     let avail_w = (x2 - x1 - 2.0 * TEXT_PADDING).max(0.0);
     let avail_h = (y2 - y1 - 2.0 * TEXT_PADDING).max(0.0);
     let mut size = MAX_TEXT_SIZE;
     let mut lines = wrap_text(text, size, avail_w);
     loop {
-        let max_width = lines.iter().map(|l| text_width(l, size)).fold(0.0, f64::max);
+        let max_width = lines
+            .iter()
+            .map(|l| text_width(l, size))
+            .fold(0.0, f64::max);
         let block_height = lines.len() as f64 * size * LINE_SPACING;
         if (max_width <= avail_w && block_height <= avail_h) || size <= MIN_TEXT_SIZE {
             break;
@@ -286,7 +305,12 @@ fn text_bytes(x1: f64, y1: f64, x2: f64, y2: f64, text: &str, font_name: &str, c
 /// `space` into user space) in their color, with a lightly filled interior
 /// blended through `gs_name`, then any of their text, in `font_name` (only
 /// needed, and only ever `None`, when no markup has text).
-fn content_bytes(space: &PageSpace, gs_name: &str, font_name: Option<&str>, markups: &[Markup]) -> Vec<u8> {
+fn content_bytes(
+    space: &PageSpace,
+    gs_name: &str,
+    font_name: Option<&str>,
+    markups: &[Markup],
+) -> Vec<u8> {
     let mut out = format!("q /{gs_name} gs\n{BORDER_WIDTH:.4} w\n").into_bytes();
     for markup in markups {
         let [r, g, b] = markup.color;
@@ -301,7 +325,15 @@ fn content_bytes(space: &PageSpace, gs_name: &str, font_name: Option<&str>, mark
         }
         let font_name = font_name.expect("a markup with text needs a font resource");
         let [x1, y1, x2, y2] = space.to_user_rect(markup.rect);
-        out.extend(text_bytes(x1, y1, x2, y2, &markup.text, font_name, markup.color));
+        out.extend(text_bytes(
+            x1,
+            y1,
+            x2,
+            y2,
+            &markup.text,
+            font_name,
+            markup.color,
+        ));
     }
     out
 }
@@ -350,7 +382,8 @@ fn add_font_incremental(
     }
     let mut fonts = resources.get_mut(b"Font").map_err(error)?;
     if let Object::Reference(fonts_id) = *fonts {
-        doc.opt_clone_object_to_new_document(fonts_id).map_err(error)?;
+        doc.opt_clone_object_to_new_document(fonts_id)
+            .map_err(error)?;
         fonts = doc.new_document.get_object_mut(fonts_id).map_err(error)?;
     }
     Object::as_dict_mut(fonts)
@@ -418,7 +451,11 @@ fn own_dict(
     fallback: Option<Object>,
 ) -> Result<ObjectId, String> {
     let error = |e: lopdf::Error| e.to_string();
-    if !doc.get_dictionary(container).map_err(error)?.has(key.as_bytes()) {
+    if !doc
+        .get_dictionary(container)
+        .map_err(error)?
+        .has(key.as_bytes())
+    {
         let value = fallback.unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
         doc.get_dictionary_mut(container)
             .map_err(error)?
@@ -434,7 +471,9 @@ fn own_dict(
         Object::Reference(id) => Ok(id),
         Object::Dictionary(dict) => {
             let id = doc.add_object(dict);
-            doc.get_dictionary_mut(container).map_err(error)?.set(key, id);
+            doc.get_dictionary_mut(container)
+                .map_err(error)?
+                .set(key, id);
             Ok(id)
         }
         _ => Err(format!("the page's /{key} is not a dictionary")),
@@ -554,10 +593,22 @@ mod tests {
             .unwrap()
             .as_reference()
             .unwrap();
-        let original_bytes = doc.get_object(original_id).unwrap().as_stream().unwrap().content.clone();
+        let original_bytes = doc
+            .get_object(original_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .clone();
 
         let markup = Markup::new((40.0, 90.0), (120.0, 110.0), DEFAULT_COLOR);
-        apply_rewrite(&mut doc, page, (300.0, 400.0), std::slice::from_ref(&markup)).unwrap();
+        apply_rewrite(
+            &mut doc,
+            page,
+            (300.0, 400.0),
+            std::slice::from_ref(&markup),
+        )
+        .unwrap();
 
         // The original content stream is untouched; a new one was appended.
         let dict = doc.get_dictionary(page).unwrap();
@@ -567,7 +618,11 @@ mod tests {
         assert_eq!(contents.len(), 2);
         assert_eq!(contents[0], Object::Reference(original_id));
         assert_eq!(
-            doc.get_object(original_id).unwrap().as_stream().unwrap().content,
+            doc.get_object(original_id)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content,
             original_bytes
         );
         let new_stream = doc
@@ -613,7 +668,13 @@ mod tests {
         let (mut doc, page) = sample();
         let mut markup = Markup::new((40.0, 90.0), (260.0, 310.0), DEFAULT_COLOR);
         markup.text = "Caption\nsecond line".to_owned();
-        apply_rewrite(&mut doc, page, (300.0, 400.0), std::slice::from_ref(&markup)).unwrap();
+        apply_rewrite(
+            &mut doc,
+            page,
+            (300.0, 400.0),
+            std::slice::from_ref(&markup),
+        )
+        .unwrap();
 
         let dict = doc.get_dictionary(page).unwrap();
         let Object::Array(contents) = dict.get(b"Contents").unwrap() else {
@@ -642,7 +703,10 @@ mod tests {
         assert_eq!(fonts.iter().count(), 2);
         let font_id = fonts.get(b"MakulaMKFont").unwrap().as_reference().unwrap();
         let font = doc.get_dictionary(font_id).unwrap();
-        assert_eq!(font.get(b"BaseFont").unwrap().as_name().unwrap(), b"Helvetica");
+        assert_eq!(
+            font.get(b"BaseFont").unwrap().as_name().unwrap(),
+            b"Helvetica"
+        );
 
         // Still a well-formed, renderable page with its own text intact,
         // plus the markup's own text, as real, extractable text.
@@ -659,7 +723,13 @@ mod tests {
         let (mut doc, page) = sample();
         let mut markup = Markup::new((40.0, 90.0), (260.0, 310.0), DEFAULT_COLOR);
         markup.text = "one two three four five six seven eight nine ten".to_owned();
-        apply_rewrite(&mut doc, page, (300.0, 400.0), std::slice::from_ref(&markup)).unwrap();
+        apply_rewrite(
+            &mut doc,
+            page,
+            (300.0, 400.0),
+            std::slice::from_ref(&markup),
+        )
+        .unwrap();
 
         let dict = doc.get_dictionary(page).unwrap();
         let Object::Array(contents) = dict.get(b"Contents").unwrap() else {
@@ -675,7 +745,10 @@ mod tests {
         // it was wrapped onto several lines rather than squeezed (or
         // shrunk arbitrarily small) onto one.
         let tj_count = new_content.windows(2).filter(|w| *w == b"Tj").count();
-        assert!(tj_count > 1, "expected the text to wrap onto multiple lines");
+        assert!(
+            tj_count > 1,
+            "expected the text to wrap onto multiple lines"
+        );
 
         let rendered = open(&doc);
         let text = rendered.page(0).unwrap().text().unwrap();
@@ -688,7 +761,13 @@ mod tests {
     fn no_font_is_added_when_no_markup_has_text() {
         let (mut doc, page) = sample();
         let markup = Markup::new((40.0, 90.0), (120.0, 110.0), DEFAULT_COLOR);
-        apply_rewrite(&mut doc, page, (300.0, 400.0), std::slice::from_ref(&markup)).unwrap();
+        apply_rewrite(
+            &mut doc,
+            page,
+            (300.0, 400.0),
+            std::slice::from_ref(&markup),
+        )
+        .unwrap();
 
         let dict = doc.get_dictionary(page).unwrap();
         let resources = dict.get(b"Resources").unwrap().as_reference().unwrap();

@@ -19,28 +19,23 @@ const SWATCH_SIZE: i32 = 24;
 
 impl Viewer {
     /// Fill in the popover (created and parented in `Viewer::new`,
-    /// alongside the context menu): a row of color swatches above a text
-    /// view, always present (so it reliably takes keyboard focus — see the
-    /// comment on `connect_map` below) rather than a child revealed inside
-    /// an already-open popover. Picking a color just recolors and hands
-    /// focus back to the text view, so typing continues; the markup is
-    /// only finalized once the popover actually closes, on Esc or a click
-    /// outside it (both handled by the popover itself).
+    /// alongside the context menu): a row of color swatches and a delete
+    /// button above `markup_text_view`, always present (so it reliably
+    /// takes keyboard focus — see the comment on `connect_map` below)
+    /// rather than a child revealed inside an already-open popover.
+    /// Picking a color just recolors and hands focus back to the text
+    /// view, so typing continues; the markup is only finalized once the
+    /// popover actually closes, on Esc or a click outside it (both
+    /// handled by the popover itself) — unless it is deleted instead,
+    /// which closes it right away.
     pub(super) fn setup_markup_popover(&self) {
+        let text_view = &self.0.markup_text_view;
+
         let swatches = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         swatches.set_margin_top(6);
         swatches.set_margin_bottom(6);
         swatches.set_margin_start(6);
         swatches.set_margin_end(6);
-
-        let text_view = gtk::TextView::builder()
-            .wrap_mode(gtk::WrapMode::Word)
-            .width_request(160)
-            .height_request(72)
-            .margin_bottom(6)
-            .margin_start(6)
-            .margin_end(6)
-            .build();
 
         for &(name, color) in &PALETTE {
             let button = gtk::Button::builder().tooltip_text(name).build();
@@ -66,6 +61,18 @@ impl Viewer {
             swatches.append(&button);
         }
 
+        let delete_button = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Delete")
+            .build();
+        let weak = self.weak();
+        delete_button.connect_clicked(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.delete_markup();
+            }
+        });
+        swatches.append(&delete_button);
+
         // `map` fires every time the popover (and so this always-visible
         // child) is shown, which is the reliable point to grab focus — a
         // widget invisible when a popover is *first* shown has been seen
@@ -87,11 +94,11 @@ impl Viewer {
 
         let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
         container.append(&swatches);
-        container.append(&text_view);
+        container.append(text_view);
         self.0.markup_popover.set_child(Some(&container));
 
         let weak = self.weak();
-        let view = text_view;
+        let view = text_view.clone();
         self.0.markup_popover.connect_closed(move |_| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.sync_markups();
@@ -146,11 +153,25 @@ impl Viewer {
     }
 
     /// Start dragging a markup rectangle at the canvas point `(x, y)`
-    /// (ignored if it is off the page).
+    /// (ignored if it is off the page), or, if `(x, y)` is already inside
+    /// one, open the popover to edit that one instead — its color, its
+    /// text, or deleting it, any time before the document is saved, not
+    /// just right after drawing it.
     pub(super) fn begin_markup(&self, x: f64, y: f64) {
         let Some(point) = self.markup_point(x, y) else {
             return;
         };
+        let existing = {
+            let state = self.0.state.borrow();
+            state
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.markup_at(doc.current, point))
+        };
+        if let Some(index) = existing {
+            self.edit_markup(index);
+            return;
+        }
         self.0.state.borrow_mut().markup_drag = Some((point, point));
         self.0.canvas.queue_draw();
     }
@@ -202,6 +223,39 @@ impl Viewer {
             doc.recolor_markup(index, color);
         }
         self.sync_markups();
+        self.update_view();
+    }
+
+    /// Open the popover to edit the already-drawn markup at `index`,
+    /// pre-filled with its current text, so its color or text can still be
+    /// changed, or it can be deleted.
+    fn edit_markup(&self, index: usize) {
+        let text = {
+            let state = self.0.state.borrow();
+            state
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.markups.get(index))
+                .map(|(_, markup)| markup.text.clone())
+        };
+        self.0.state.borrow_mut().pending_markup = Some(index);
+        if let Some(text) = text {
+            self.0.markup_text_view.buffer().set_text(&text);
+        }
+        self.show_markup_popover();
+    }
+
+    /// Delete the markup the popover is offered for, entirely; the
+    /// popover then closes (nothing left to edit), finalizing through its
+    /// own `closed` handler.
+    fn delete_markup(&self) {
+        let index = self.0.state.borrow().pending_markup;
+        if let Some(index) = index
+            && let Some(doc) = self.0.state.borrow_mut().doc.as_mut()
+        {
+            doc.delete_markup(index);
+        }
+        self.0.markup_popover.popdown();
         self.update_view();
     }
 
