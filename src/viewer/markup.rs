@@ -127,7 +127,10 @@ impl Viewer {
         self.0.markup_popover.is_visible()
     }
 
-    /// Turn markup mode on or off.
+    /// Turn markup mode on or off, e.g. to cancel it (Esc, or pressing `d`
+    /// again) before using its one shot — unlike `stop_marking_up`, this
+    /// also closes the popover, since there is then nothing pending for it
+    /// to offer.
     pub(super) fn set_marking_up(&self, on: bool) {
         {
             let mut state = self.0.state.borrow_mut();
@@ -152,11 +155,25 @@ impl Viewer {
         self.update_view();
     }
 
+    /// Leave markup mode once its one shot (a drag, or a click on an
+    /// existing markup) has been used, without closing the popover that
+    /// action may have just opened — unlike `set_marking_up(false)`.
+    fn stop_marking_up(&self) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            state.marking_up = false;
+            state.markup_drag = None;
+        }
+        self.0.canvas.set_cursor_from_name(Some("default"));
+    }
+
     /// Start dragging a markup rectangle at the canvas point `(x, y)`
     /// (ignored if it is off the page), or, if `(x, y)` is already inside
     /// one, open the popover to edit that one instead — its color, its
     /// text, or deleting it, any time before the document is saved, not
-    /// just right after drawing it.
+    /// just right after drawing it. Either way, one click or drag is
+    /// markup mode's one shot: editing an existing one leaves it right
+    /// away; drawing a new one leaves it once the drag ends.
     pub(super) fn begin_markup(&self, x: f64, y: f64) {
         let Some(point) = self.markup_point(x, y) else {
             return;
@@ -169,6 +186,7 @@ impl Viewer {
                 .and_then(|doc| doc.markup_at(doc.current, point))
         };
         if let Some(index) = existing {
+            self.stop_marking_up();
             self.edit_markup(index);
             return;
         }
@@ -187,10 +205,14 @@ impl Viewer {
         self.0.canvas.queue_draw();
     }
 
-    /// Add the rectangle dragged, in the default color, then offer a choice
-    /// of color in a popover next to it.
+    /// Add the rectangle dragged, in the default color, then offer a
+    /// choice of color in a popover next to it, and leave markup mode:
+    /// its one shot for this press of `d` is used up either way, drawn or
+    /// not.
     pub(super) fn end_markup(&self) {
-        let Some((a, b)) = self.0.state.borrow_mut().markup_drag.take() else {
+        let drag = self.0.state.borrow_mut().markup_drag.take();
+        self.stop_marking_up();
+        let Some((a, b)) = drag else {
             return;
         };
         let markup = Markup::new(a, b, DEFAULT_COLOR);

@@ -578,9 +578,9 @@ impl Viewer {
             .count();
         let status = match (search_status, &state.search) {
             _ if state.redacting => {
-                "Redact: drag over what to remove when saving · x or Esc to stop".to_owned()
+                "Redact: drag once over what to remove when saving · Esc to cancel".to_owned()
             }
-            _ if state.marking_up => "Mark: drag to mark an area · d or Esc to stop".to_owned(),
+            _ if state.marking_up => "Mark: drag once to mark an area · Esc to cancel".to_owned(),
             (Some(found), Some(search)) if state.selection.is_none() => {
                 format!("“{}”: {found}", search.query)
             }

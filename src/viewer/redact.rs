@@ -65,20 +65,22 @@ impl Viewer {
         self.0.canvas.queue_draw();
     }
 
-    /// Add the rectangle dragged, filled like the page around it.
+    /// Add the rectangle dragged, filled like the page around it, then
+    /// leave redact mode: one drag per press of `x`, not a mode that stays
+    /// on until pressed again or Esc.
     pub(super) fn end_redaction(&self) {
-        let Some((a, b)) = self.0.state.borrow_mut().redact_drag.take() else {
-            return;
-        };
-        let mut redaction = Redaction::new(a, b, WHITE);
-        if redaction.width() >= MIN_SIZE && redaction.height() >= MIN_SIZE {
-            redaction.fill = self.background(&redaction).unwrap_or(WHITE);
-            if let Some(doc) = self.0.state.borrow_mut().doc.as_mut() {
-                doc.redact(redaction);
+        let drag = self.0.state.borrow_mut().redact_drag.take();
+        if let Some((a, b)) = drag {
+            let mut redaction = Redaction::new(a, b, WHITE);
+            if redaction.width() >= MIN_SIZE && redaction.height() >= MIN_SIZE {
+                redaction.fill = self.background(&redaction).unwrap_or(WHITE);
+                if let Some(doc) = self.0.state.borrow_mut().doc.as_mut() {
+                    doc.redact(redaction);
+                }
+                self.sync_redactions();
             }
-            self.sync_redactions();
         }
-        self.update_view();
+        self.set_redacting(false);
     }
 
     /// Show the redactions in the thumbnails.
