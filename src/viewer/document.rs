@@ -180,6 +180,18 @@ impl OpenDocument {
         })
     }
 
+    /// Wait until both workers have opened the file: a test must not end,
+    /// and its process exit, while one is still inside poppler.
+    #[cfg(test)]
+    pub(super) fn settle(&self) {
+        for worker in [&self.view, &self.background] {
+            let pending = worker.find(PageRef::own(0), "");
+            while let crate::worker::Poll::Waiting = pending.poll(std::time::Duration::from_secs(5))
+            {
+            }
+        }
+    }
+
     /// Number of pages shown.
     pub(super) fn n_pages(&self) -> i32 {
         self.pages.len()
@@ -868,7 +880,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod insert_tests {
+pub(super) mod insert_tests {
     use std::time::Duration;
 
     use gtk::gio;
@@ -879,7 +891,7 @@ mod insert_tests {
     use crate::worker::Poll;
 
     /// A PDF with one page per text, written to a temporary file.
-    fn pdf(name: &str, texts: &[&str]) -> std::path::PathBuf {
+    pub(in crate::viewer) fn pdf(name: &str, texts: &[&str]) -> std::path::PathBuf {
         let path =
             std::env::temp_dir().join(format!("makula-test-{}-{name}.pdf", std::process::id()));
         let surface = cairo::PdfSurface::new(400.0, 300.0, &path).unwrap();
@@ -892,6 +904,57 @@ mod insert_tests {
         }
         surface.finish();
         path
+    }
+
+    #[test]
+    fn encrypted_files_open_with_their_password() {
+        use super::LoadError;
+        let plain = pdf("locked-plain", &["secret page"]);
+        let locked = plain.with_extension("locked.pdf");
+        let edits = save::Edits::default();
+        save::save_as(
+            &plain,
+            None,
+            &edits,
+            &locked,
+            Some("right"),
+            Signatures::Keep,
+        )
+        .unwrap();
+        let file = gio::File::for_path(&locked);
+        let name = locked.file_name().unwrap().to_string_lossy().into_owned();
+
+        // Without a password, or with a wrong one: asked for (again).
+        for password in [None, Some("wrong"), Some("")] {
+            match OpenDocument::load(&file, password) {
+                Err(LoadError::Encrypted { name: asked }) => assert_eq!(asked, name),
+                Err(LoadError::Failed(message)) => panic!("{password:?}: {message}"),
+                Ok(_) => panic!("{password:?} opened it"),
+            }
+        }
+        // With the right one: open and readable, the password kept for
+        // saving and for the workers, which find its text.
+        let doc = OpenDocument::load(&file, Some("right")).ok().unwrap();
+        doc.settle();
+        assert_eq!(doc.password.as_deref(), Some("right"));
+        assert!(doc.page.text().unwrap().contains("secret page"));
+        let pending = doc.background.find(PageRef::own(0), "secret");
+        let found = loop {
+            if let Poll::Ready(found) = pending.poll(Duration::from_secs(5)) {
+                break found;
+            }
+        };
+        assert_eq!(found.len(), 1);
+
+        // Not a PDF at all: said so, not asked for a password.
+        let broken = plain.with_extension("broken.pdf");
+        std::fs::write(&broken, b"%PDF-1.7 nothing here").unwrap();
+        match OpenDocument::load(&gio::File::for_path(&broken), None) {
+            Err(LoadError::Failed(message)) => {
+                assert!(message.contains("Could not open"), "{message}")
+            }
+            _ => panic!("a broken file is not encrypted"),
+        }
     }
 
     #[test]

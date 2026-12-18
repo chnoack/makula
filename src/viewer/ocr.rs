@@ -11,6 +11,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::Viewer;
+use super::document::OpenDocument;
 use crate::ocr::{self, Job, Progress, Recognized, Source, tesseract};
 use crate::page::PageRef;
 
@@ -195,25 +196,12 @@ impl Viewer {
     /// Recognize the pages at `positions` in `languages`: those without
     /// text, or with `replace` all of them, their text replaced.
     fn recognize_pages(&self, positions: &[i32], replace: bool, languages: Vec<String>) {
-        // Each page, and whether its file gives it text.
-        let pages: Vec<(PageRef, bool)> = {
+        let pages = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
                 return;
             };
-            positions
-                .iter()
-                .filter_map(|&position| doc.pages.get(position))
-                .map(|page| {
-                    let has_text = doc
-                        .file(page.file)
-                        .and_then(|f| f.page(page.index))
-                        .and_then(|p| p.text())
-                        .is_some_and(|text| !text.trim().is_empty());
-                    (page, has_text)
-                })
-                .filter(|&(page, has_text)| replace || !(has_text || doc.is_recognized(page)))
-                .collect()
+            pages_to_recognize(doc, positions, replace)
         };
         if pages.is_empty() {
             return self.toast(if positions.len() == 1 {
@@ -374,6 +362,29 @@ impl Viewer {
     }
 }
 
+/// The pages shown at `positions` to recognize, each with whether its file
+/// gives it text: those without text, not recognized yet; with `replace`
+/// all of them (whether their text can be replaced is for later).
+fn pages_to_recognize(
+    doc: &OpenDocument,
+    positions: &[i32],
+    replace: bool,
+) -> Vec<(PageRef, bool)> {
+    positions
+        .iter()
+        .filter_map(|&position| doc.pages.get(position))
+        .map(|page| {
+            let has_text = doc
+                .file(page.file)
+                .and_then(|f| f.page(page.index))
+                .and_then(|p| p.text())
+                .is_some_and(|text| !text.trim().is_empty());
+            (page, has_text)
+        })
+        .filter(|&(page, has_text)| replace || !(has_text || doc.is_recognized(page)))
+        .collect()
+}
+
 fn boxed_list() -> gtk::ListBox {
     gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -435,6 +446,59 @@ fn language_name(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pages_chosen_without_text_are_recognized() {
+        let path =
+            super::super::document::insert_tests::pdf("ocr-choice", &["text", "", "", "more"]);
+        let mut doc = OpenDocument::load(&gio::File::for_path(&path), None)
+            .ok()
+            .unwrap();
+        doc.settle();
+        let own = PageRef::own;
+        let all = [0, 1, 2, 3];
+        assert_eq!(
+            pages_to_recognize(&doc, &all, false),
+            [(own(1), false), (own(2), false)]
+        );
+        assert_eq!(pages_to_recognize(&doc, &[0], false), []);
+        assert_eq!(pages_to_recognize(&doc, &[2, 3], false), [(own(2), false)]);
+        // Replacing: every page, those with text marked.
+        let marked = [
+            (own(0), true),
+            (own(1), false),
+            (own(2), false),
+            (own(3), true),
+        ];
+        assert_eq!(pages_to_recognize(&doc, &all, true), marked);
+
+        // Recognized pages are not again, unless replacing.
+        let found = |text: &str| ocr::Recognized {
+            lines: vec![ocr::Line {
+                rect: [10.0, 10.0, 60.0, 20.0],
+                words: vec![ocr::Word {
+                    text: text.to_owned(),
+                    rect: [10.0, 10.0, 60.0, 20.0],
+                }],
+            }],
+            replace: false,
+        };
+        doc.recognized(vec![(own(1), found("eins"))]);
+        assert_eq!(pages_to_recognize(&doc, &all, false), [(own(2), false)]);
+        assert_eq!(
+            pages_to_recognize(&doc, &all, true),
+            marked,
+            "its file has no text"
+        );
+
+        // Positions are of the pages shown: after a deletion, others.
+        assert!(doc.delete(&[0]));
+        assert_eq!(
+            pages_to_recognize(&doc, &[0, 1], true),
+            [(own(1), false), (own(2), false)]
+        );
+        assert_eq!(pages_to_recognize(&doc, &[5], true), [], "no such page");
+    }
 
     #[test]
     fn languages_have_names() {
