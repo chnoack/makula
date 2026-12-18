@@ -194,6 +194,28 @@ impl Viewer {
         self.0.canvas.queue_draw();
     }
 
+    /// The markup under the canvas point `(x, y)`, if any: one added since
+    /// the document was opened or last saved, so still editable.
+    pub(super) fn markup_under(&self, x: f64, y: f64) -> Option<usize> {
+        let layout = self.layout()?;
+        let point = self.page_point(layout, x, y)?;
+        let state = self.0.state.borrow();
+        let doc = state.doc.as_ref()?;
+        doc.markup_at(doc.current, point)
+    }
+
+    /// Open the popover to edit the markup under the canvas point
+    /// `(x, y)`, outside markup mode too: a plain click on one does it.
+    /// Returns whether there was one.
+    pub(super) fn edit_markup_at(&self, x: f64, y: f64) -> bool {
+        let Some(index) = self.markup_under(x, y) else {
+            return false;
+        };
+        self.set_selection(Selection::None);
+        self.edit_markup(index);
+        true
+    }
+
     /// Extend the in-progress drag to the canvas point `(x, y)`.
     pub(super) fn update_markup(&self, x: f64, y: f64) {
         let Some(point) = self.markup_point(x, y) else {

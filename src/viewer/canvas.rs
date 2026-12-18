@@ -49,6 +49,10 @@ pub(super) struct Drag {
     pub(super) granularity: Granularity,
 }
 
+/// Moves shorter than this, in logical pixels, between press and release
+/// are clicks, not drags.
+const CLICK_SLOP: f64 = 3.0;
+
 impl Viewer {
     /// Wire every input controller on the canvas: the draw callback, resize,
     /// drag (text selection or, in redact mode, drawing a redaction),
@@ -108,7 +112,7 @@ impl Viewer {
             }
         });
         let weak = self.weak();
-        drag.connect_drag_end(move |_, _, _| {
+        drag.connect_drag_end(move |gesture, dx, dy| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 let (redacting, marking_up) = {
                     let state = viewer.0.state.borrow();
@@ -120,6 +124,13 @@ impl Viewer {
                     viewer.end_markup();
                 } else {
                     viewer.end_selection();
+                    // A click, not a drag, on a markup not yet saved
+                    // opens it to edit.
+                    if dx.hypot(dy) < CLICK_SLOP
+                        && let Some((x, y)) = gesture.start_point()
+                    {
+                        viewer.edit_markup_at(x, y);
+                    }
                 }
             }
         });
@@ -187,11 +198,13 @@ impl Viewer {
                     let state = viewer.0.state.borrow();
                     state.redacting || state.marking_up
                 };
+                let over_markup = !drawing && over_page && viewer.markup_under(x, y).is_some();
                 viewer
                     .0
                     .canvas
                     .set_cursor_from_name(Some(match (over_page, drawing) {
                         (true, true) => "crosshair",
+                        _ if over_markup => "pointer",
                         (true, false) => "text",
                         (false, _) => "default",
                     }));

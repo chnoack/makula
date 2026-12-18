@@ -268,7 +268,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::Markup,
         action: "markup",
         group: Group::Pages,
-        description: "Mark: drag once to mark an area with a colored border, then pick its color (Esc to cancel)",
+        description: "Mark: drag once to mark an area with a colored border, then pick its color (Esc to cancel); click a mark to edit it until saved",
         keys: &["a"],
         footer: Some(("a", "Annotate")),
     },
