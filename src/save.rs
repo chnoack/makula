@@ -253,9 +253,25 @@ pub fn save_as(
     Ok(saved)
 }
 
+/// The PDF at `source` with its unsaved `edits`, as saving would write it,
+/// to render: unencrypted where it is rewritten, else needing `password`
+/// as before. Nothing is written.
+pub fn edited(source: &Path, password: Option<&str>, edits: &Edits) -> Result<Vec<u8>, String> {
+    let bytes = fs::read(source).map_err(|e| e.to_string())?;
+    if edits.is_empty() {
+        return Ok(bytes);
+    }
+    let document = load(&bytes, password)?;
+    if edits.rewrites() {
+        Ok(rewrite(document, (&bytes, password), edits, None)?.0)
+    } else {
+        incremental(bytes, document, edits)
+    }
+}
+
 /// Resolve symlinks of an existing `path` and refuse read-only files.
 /// Returns the path to write and the permissions to keep, if it exists.
-fn writable_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), String> {
+pub(crate) fn writable_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), String> {
     match fs::canonicalize(path) {
         Ok(path) => {
             let permissions = fs::metadata(&path)
@@ -771,7 +787,7 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
 
 /// Write `bytes` to a temporary file next to `path`, then rename it over
 /// `path`.
-fn write_atomically(
+pub(crate) fn write_atomically(
     path: &Path,
     bytes: &[u8],
     permissions: Option<Permissions>,

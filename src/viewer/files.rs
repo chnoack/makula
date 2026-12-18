@@ -19,13 +19,47 @@ use gtk::{gio, glib};
 
 use super::Viewer;
 use super::document::{LoadError, OpenDocument, display_name, load_pdf_bytes, read_pdf};
+use crate::export::{self, Format};
 use crate::layout::Zoom;
 use crate::page::PageRef;
 use crate::save::{self, SaveError, Signatures};
 use crate::selection::Selection;
 
+/// What Save As can write, in the order offered: the PDF, or its pages as
+/// images.
+const FORMATS: [(&str, Option<Format>); 3] = [
+    ("PDF", None),
+    ("PNG image", Some(Format::Png)),
+    ("JPEG XL image", Some(Format::JpegXl)),
+];
+/// Resolutions offered for images, in dots per inch; the second is the
+/// default.
+const RESOLUTIONS: [u32; 4] = [72, 150, 300, 600];
+
+/// `name` with the extension of what it is saved as (`None`: PDF), in
+/// place of any it has of those.
+fn with_extension(name: &str, format: Option<Format>) -> String {
+    let lower = name.to_lowercase();
+    let stem = [".pdf", ".png", ".jxl"]
+        .iter()
+        .find_map(|ext| {
+            lower
+                .ends_with(ext)
+                .then(|| &name[..name.len() - ext.len()])
+        })
+        .unwrap_or(name);
+    format!("{stem}.{}", format.map_or("pdf", Format::extension))
+}
+
 /// How long writing may take before a "Saving…" toast appears.
 const BUSY_TOAST_DELAY: Duration = Duration::from_millis(500);
+
+/// The name of `file`, for messages.
+fn file_label(file: Option<&PathBuf>) -> String {
+    file.and_then(|f| f.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
 
 /// A folder for display, with the home folder shortened to `~`.
 fn display_folder(path: &Path) -> String {
@@ -306,12 +340,19 @@ impl Viewer {
 
     /// Ask for a name, folder and optional password, then save there.
     pub(super) fn save_as(&self) {
-        let (file, name, password) = {
+        let (file, name, password, position, n_pages) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
                 return;
             };
-            (doc.file.clone(), doc.name.clone(), doc.password.clone())
+            let (position, n_pages) = (doc.position(), doc.n_pages());
+            (
+                doc.file.clone(),
+                doc.name.clone(),
+                doc.password.clone(),
+                position,
+                n_pages,
+            )
         };
         let Some(source) = file.path() else {
             self.toast("Only local files can be saved");
@@ -345,9 +386,37 @@ impl Viewer {
             .activatable(true)
             .build();
         folder_row.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));
+        let format_row = adw::ComboRow::builder()
+            .title("Format")
+            .model(&gtk::StringList::new(&FORMATS.map(|(label, _)| label)))
+            .build();
         let file_group = adw::PreferencesGroup::new();
         file_group.add(&name_row);
         file_group.add(&folder_row);
+        file_group.add(&format_row);
+
+        // For images: which pages, how fine.
+        let pages_row = adw::ComboRow::builder()
+            .title("Pages")
+            .model(&gtk::StringList::new(&[
+                format!("Current page ({})", position + 1).as_str(),
+                format!("All {n_pages} pages").as_str(),
+            ]))
+            .build();
+        let resolutions = RESOLUTIONS.map(|dpi| format!("{dpi} dpi"));
+        let resolution_row = adw::ComboRow::builder()
+            .title("Resolution")
+            .model(&gtk::StringList::new(
+                &resolutions.each_ref().map(String::as_str),
+            ))
+            .selected(1)
+            .build();
+        let image_group = adw::PreferencesGroup::builder()
+            .description("Pages are saved as they are shown, with the changes not yet saved")
+            .visible(false)
+            .build();
+        image_group.add(&pages_row);
+        image_group.add(&resolution_row);
 
         let encrypt_row = adw::SwitchRow::builder()
             .title("Encrypt")
@@ -381,6 +450,7 @@ impl Viewer {
         let page = adw::PreferencesPage::new();
         page.add(&file_group);
         page.add(&security_group);
+        page.add(&image_group);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&page));
@@ -397,13 +467,15 @@ impl Viewer {
         let validate = {
             let (name_row, encrypt_row) = (name_row.clone(), encrypt_row.clone());
             let (password_row, verify_row) = (password_row.clone(), verify_row.clone());
+            let format_row = format_row.clone();
             let save = save.clone();
             Rc::new(move || {
                 let name = name_row.text();
                 let name = name.trim();
                 let name_ok =
                     !name.is_empty() && !name.contains('/') && name != "." && name != "..";
-                let encrypt = encrypt_row.is_active();
+                let pdf = FORMATS[format_row.selected() as usize].1.is_none();
+                let encrypt = pdf && encrypt_row.is_active();
                 let (password, verify) = (password_row.text(), verify_row.text());
                 if encrypt && !verify.is_empty() && password != verify {
                     verify_row.add_css_class("error");
@@ -427,6 +499,20 @@ impl Viewer {
         {
             let validate = validate.clone();
             encrypt_row.connect_active_notify(move |_| validate());
+        }
+        {
+            // Images have no password, but pages and a resolution; the
+            // name follows the format.
+            let validate = validate.clone();
+            let (security_group, image_group) = (security_group.clone(), image_group.clone());
+            let name_row = name_row.clone();
+            format_row.connect_selected_notify(move |row| {
+                let format = FORMATS[row.selected() as usize].1;
+                security_group.set_visible(format.is_none());
+                image_group.set_visible(format.is_some());
+                name_row.set_text(&with_extension(name_row.text().trim(), format));
+                validate();
+            });
         }
 
         {
@@ -457,11 +543,21 @@ impl Viewer {
             let weak = self.weak();
             let dialog = dialog.clone();
             save.connect_clicked(move |_| {
-                let mut file_name = name_row.text().trim().to_owned();
-                if !file_name.to_lowercase().ends_with(".pdf") {
-                    file_name.push_str(".pdf");
-                }
+                let format = FORMATS[format_row.selected() as usize].1;
+                let file_name = with_extension(name_row.text().trim(), format);
                 let target = folder.borrow().join(file_name);
+                if let Some(format) = format {
+                    let pages = match pages_row.selected() {
+                        0 => vec![position],
+                        _ => (0..n_pages).collect(),
+                    };
+                    let dpi = RESOLUTIONS[resolution_row.selected() as usize];
+                    dialog.close();
+                    if let Some(viewer) = Self::upgrade(&weak) {
+                        viewer.export_to(target, pages, dpi, format, false);
+                    }
+                    return;
+                }
                 let encrypt = encrypt_row
                     .is_active()
                     .then(|| password_row.text().to_string());
@@ -472,6 +568,95 @@ impl Viewer {
             });
         }
         dialog.present(Some(&self.0.window));
+    }
+
+    /// Save `pages` (positions) as images in `format`, `dpi` pixels per
+    /// inch, named after `target`; asks first before replacing existing
+    /// files unless `confirmed`. The document stays as it is, its changes
+    /// still unsaved.
+    fn export_to(
+        &self,
+        target: PathBuf,
+        pages: Vec<i32>,
+        dpi: u32,
+        format: Format,
+        confirmed: bool,
+    ) {
+        let (file, edits, password) = {
+            let state = self.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return;
+            };
+            (doc.file.clone(), doc.edits(), doc.password.clone())
+        };
+        let Some(source) = file.path() else {
+            return;
+        };
+        let files = export::file_names(&target, pages.len());
+        let existing = files.iter().filter(|f| f.exists()).count();
+        if !confirmed && existing > 0 {
+            let folder = target.parent().map(display_folder).unwrap_or_default();
+            let (heading, body) = match existing {
+                1 => (
+                    format!(
+                        "Replace “{}”?",
+                        file_label(files.iter().find(|f| f.exists()))
+                    ),
+                    format!(
+                        "A file with this name already exists in “{folder}”. Replacing it overwrites its contents."
+                    ),
+                ),
+                n => (
+                    format!("Replace {n} files?"),
+                    format!(
+                        "Files with these names already exist in “{folder}”. Replacing them overwrites their contents."
+                    ),
+                ),
+            };
+            let dialog = adw::AlertDialog::builder()
+                .heading(heading)
+                .body(body)
+                .close_response("cancel")
+                .default_response("cancel")
+                .build();
+            dialog.add_responses(&[("cancel", "_Cancel"), ("replace", "_Replace")]);
+            dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+            let weak = self.weak();
+            dialog.choose(
+                Some(&self.0.window),
+                gio::Cancellable::NONE,
+                move |response| {
+                    if response == "replace"
+                        && let Some(viewer) = Self::upgrade(&weak)
+                    {
+                        viewer.export_to(target, pages, dpi, format, true);
+                    }
+                },
+            );
+            return;
+        }
+
+        let name = file_label(files.first());
+        let count = pages.len();
+        let job = move || {
+            export::export(
+                &source,
+                password.as_deref(),
+                &edits,
+                &pages,
+                f64::from(dpi),
+                format,
+                &target,
+            )
+        };
+        self.write_in_background(name.clone(), job, move |viewer, result| match result {
+            Ok(_) if count == 1 => viewer.toast(&format!("Saved the page as “{name}”")),
+            Ok(files) => viewer.toast(&format!(
+                "Saved {count} pages as “{name}” to “{}”",
+                file_label(files.last())
+            )),
+            Err(message) => viewer.toast(&format!("Could not save “{name}”: {message}")),
+        });
     }
 
     /// Save the document as `target`; asks first before replacing another
@@ -732,5 +917,23 @@ fn saved_message(name: &str, how: &str, saved: &save::Saved) -> String {
         0 => format!("Saved “{name}”{how}"),
         1 => format!("Saved “{name}”{how}; a redacted page became an image"),
         n => format!("Saved “{name}”{how}; {n} redacted pages became images"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_follow_the_format() {
+        let png = Some(Format::Png);
+        assert_eq!(with_extension("report.pdf", png), "report.png");
+        assert_eq!(
+            with_extension("Report.PDF", Some(Format::JpegXl)),
+            "Report.jxl"
+        );
+        assert_eq!(with_extension("report.png", None), "report.pdf");
+        assert_eq!(with_extension("report", png), "report.png");
+        assert_eq!(with_extension("report.v2", png), "report.v2.png");
     }
 }

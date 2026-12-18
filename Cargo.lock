@@ -679,6 +679,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "lopdf",
+ "pkg-config",
  "poppler-rs",
 ]
 

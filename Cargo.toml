@@ -19,3 +19,6 @@ poppler = { version = "0.26", package = "poppler-rs", features = ["v25_10"] }
 
 [dev-dependencies]
 cairo-rs = { version = "0.22", features = ["pdf"] }
+
+[build-dependencies]
+pkg-config = "0.3"

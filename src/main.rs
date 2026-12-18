@@ -10,8 +10,10 @@
 
 mod commands;
 mod dialogs;
+mod export;
 mod footer;
 mod highlight;
+mod jxl;
 mod layout;
 mod markup;
 mod page;

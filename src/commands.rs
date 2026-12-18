@@ -364,7 +364,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::SaveAs,
         action: "save-as",
         group: Group::Application,
-        description: "Save under a new name, optionally encrypted with a password",
+        description: "Save under a new name, optionally encrypted with a password, or pages as PNG or JPEG XL images",
         keys: &["S", "Ctrl+Shift+S"],
         footer: None,
     },

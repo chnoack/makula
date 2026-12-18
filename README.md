@@ -84,7 +84,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `Esc`                     | Close the search field, then the thumbnails; then clear the selection and search highlights |
 | `o`                       | Open a document (also `Ctrl+O`)                              |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
-| `S`                       | Save As: new name / folder, optional password (also `Ctrl+Shift+S`) |
+| `S`                       | Save As: new name / folder, optional password, or pages as PNG / JPEG XL images (also `Ctrl+Shift+S`) |
 | `?`                       | Navigation and shortcut help                                 |
 | `i`                       | Application information                                      |
 | `q`                       | Quit, asking to save unsaved changes (also `Ctrl+Q`)         |
@@ -164,17 +164,17 @@ were deleted); otherwise the PDF is written anew (decrypted, or encrypted with t
 
 ## Building
 
-Requirements: Rust ≥ 1.92, GTK ≥ 4.18, libadwaita ≥ 1.6, poppler-glib.
+Requirements: Rust ≥ 1.92, GTK ≥ 4.18, libadwaita ≥ 1.6, poppler-glib, libjxl.
 
 ```sh
 # Arch / CachyOS
-sudo pacman -S gtk4 libadwaita poppler-glib
+sudo pacman -S gtk4 libadwaita poppler-glib libjxl
 # Debian / Ubuntu
-sudo apt install libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev
+sudo apt install libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev libjxl-dev
 # Fedora
-sudo dnf install gtk4-devel libadwaita-devel poppler-glib-devel
+sudo dnf install gtk4-devel libadwaita-devel poppler-glib-devel libjxl-devel
 # macOS (Homebrew)
-brew install pkgconf gtk4 libadwaita poppler
+brew install pkgconf gtk4 libadwaita poppler jpeg-xl
 
 cargo run --release -- path/to/document.pdf
 cargo test
