@@ -55,6 +55,8 @@ Built with GTK 4, libadwaita and Poppler.
   clickable, so these commands also work with the mouse. The right side shows
   what is selected
 - **Right-click menu** with copy, selection, zoom, rotation and save
+- **Text recognition (OCR)** (`o`) with [Tesseract](https://github.com/tesseract-ocr/tesseract),
+  for scans: see [Recognizing text](#recognizing-text)
 - **Help** (`?`): about the app, the open document, all shortcuts and mouse gestures in one dialog
 
 ## Keyboard
@@ -83,7 +85,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `y`                       | Copy the selection (also `Ctrl+C`)                           |
 | `Esc`                     | Close the search field, then the thumbnails; then clear the selection and search highlights |
 | `Ctrl+O`                  | Open a document                                              |
-| `o`                       | Recognize text (OCR) on pages without text, with Tesseract   |
+| `o`                       | Recognize text (OCR) with Tesseract                          |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
 | `S`                       | Save As: new name / folder, optional password, or pages as PNG / JPEG XL images (also `Ctrl+Shift+S`) |
 | `?`                       | Help: about, document, navigation & shortcuts, mouse         |
@@ -154,6 +156,40 @@ shows the new file; the original stays as it was. Replacing another existing
 file asks first. Without encryption and from an unencrypted source, the copy
 keeps the original bytes plus an incremental update, like Save (unless pages
 were deleted); otherwise the PDF is written anew (decrypted, or encrypted with the new password).
+
+## Recognizing text
+
+`o` recognizes the text of scanned pages with Tesseract, so it can be
+searched, selected and copied. Makula runs the installed `tesseract`
+program; only this needs it:
+
+| System        | Packages                                                     |
+| ------------- | ------------------------------------------------------------ |
+| Arch          | `tesseract tesseract-data-deu tesseract-data-eng`            |
+| Debian/Ubuntu | `tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng`          |
+| Fedora        | `tesseract tesseract-langpack-deu tesseract-langpack-eng`    |
+| macOS         | `brew install tesseract tesseract-lang`                      |
+
+A dialog asks for the pages (this page, the selected pages, or all) and the
+languages, out of those installed: German and English at first, then the
+last chosen until Makula quits. Pages that already have text are skipped,
+unless **Replace Existing Text** is on. The pages are recognized in the
+background, several at once, with their count in a note that can cancel it.
+The pages are rendered at 300 dpi for Tesseract, with unsaved redactions
+painted in, so what they hide is never read.
+
+The text found can be searched and selected at once, and `u` undoes it as
+one change. Saving lays it over its pages as invisible text, each word
+stretched over the word in the picture. The text layer is Unicode (a font
+whose codes are the characters, with Tesseract's own glyphless font), so
+umlauts and other scripts survive copying, and the page looks exactly as
+before. Without other changes that rewrite the file, it is appended as an
+incremental update. Words under redactions are left out.
+
+Replacing is for scans recognized before: their invisible text is removed
+(rewriting the file, so it is really gone), and the page otherwise stays
+exactly as it is. Pages with visible text are left out, even with the
+switch on: a page is never turned into an image for text recognition.
 
 ## Limitations
 
@@ -271,6 +307,7 @@ src/
 │   ├── canvas.rs     mouse: text selection, context menu, scroll, pinch
 │   ├── draw.rs       page bitmap, selection and search highlights
 │   ├── find.rs       search bar and incremental search
+│   ├── ocr.rs        the text recognition dialog and its progress
 │   └── files.rs      open, password prompt, save, Save As, close prompt
 ├── commands.rs   the one table of commands, key bindings and help texts
 ├── layout.rs     zoom steps, page placement and coordinate conversion
@@ -281,6 +318,8 @@ src/
 ├── selection.rs  selection model and text extraction (Poppler)
 ├── search.rs     text search and match navigation
 ├── save.rs       writing PDFs: incremental updates, rewrites, Save As, encryption (lopdf)
+├── ocr/          text recognition: running Tesseract, the invisible text layer
+│                 (glyphless.ttf: Tesseract's glyphless font, Apache-2.0)
 ├── footer.rs     ratatui-style shortcut footer
 ├── dialogs.rs    help and about dialogs
 └── style.rs      stylesheet
@@ -300,3 +339,8 @@ MIT. See [LICENSE](LICENSE).
 
 Makula links against Poppler, which is licensed under the GPL. Binary
 distributions of Makula therefore have to meet Poppler's GPL terms.
+
+`src/ocr/glyphless.ttf` is Tesseract's glyphless font, by Google and the
+Tesseract authors, under the Apache License 2.0 (see
+`src/ocr/glyphless.LICENSE`). Tesseract itself is run as a separate program,
+not linked.

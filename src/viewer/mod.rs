@@ -123,6 +123,8 @@ struct Inner {
     close_after_save: Cell<bool>,
     /// "Saving…", shown when writing takes a moment.
     busy_toast: RefCell<Option<adw::Toast>>,
+    /// The languages text was last recognized in, for this session.
+    ocr_languages: RefCell<Option<Vec<String>>>,
     /// Render at the current scale on the next draw instead of showing a
     /// scaled stale bitmap.
     force_render: Cell<bool>,
@@ -230,6 +232,7 @@ impl Viewer {
             saving: Cell::new(false),
             close_after_save: Cell::new(false),
             busy_toast: RefCell::default(),
+            ocr_languages: RefCell::default(),
         }));
 
         let weak = viewer.weak();

@@ -911,14 +911,22 @@ impl Viewer {
     }
 }
 
-/// What to say once `name` was saved: `how` (", encrypted"), and which
-/// redacted pages had to become images.
+/// What to say once `name` was saved: `how` (", encrypted"), which
+/// redacted pages had to become images, and on which pages recognized text
+/// could not replace their text.
 fn saved_message(name: &str, how: &str, saved: &save::Saved) -> String {
+    let mut message = format!("Saved “{name}”{how}");
     match saved.flattened {
-        0 => format!("Saved “{name}”{how}"),
-        1 => format!("Saved “{name}”{how}; a redacted page became an image"),
-        n => format!("Saved “{name}”{how}; {n} redacted pages became images"),
+        0 => {}
+        1 => message.push_str("; a redacted page became an image"),
+        n => message.push_str(&format!("; {n} redacted pages became images")),
     }
+    match saved.not_replaced {
+        0 => {}
+        1 => message.push_str("; the text of a page could not be replaced"),
+        n => message.push_str(&format!("; the text of {n} pages could not be replaced")),
+    }
+    message
 }
 
 #[cfg(test)]

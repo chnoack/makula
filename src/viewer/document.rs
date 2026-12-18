@@ -44,7 +44,9 @@ pub(super) struct OpenDocument {
     /// Rectangles marked with a colored border, permanently, on saving.
     pub(super) markups: Vec<(PageRef, Markup)>,
     /// Text recognized on pages, laid over them on saving.
-    ocr: Vec<(PageRef, Vec<ocr::Line>)>,
+    /// The last entry for a page counts: recognizing it again (replacing
+    /// its text) adds one.
+    ocr: Vec<(PageRef, ocr::Recognized)>,
     /// That text as it will be saved, on blank pages of its own, with the
     /// index of each page's: what is selected and searched on those pages
     /// until then.
@@ -213,7 +215,7 @@ impl OpenDocument {
     fn refresh_twin(&mut self) {
         let mut pages: Vec<((f64, f64), Vec<ocr::Line>)> = Vec::new();
         let mut index = Vec::new();
-        for (page, lines) in &self.ocr {
+        for (page, found) in self.latest_ocr() {
             let Some(size) = self
                 .file(page.file)
                 .and_then(|f| f.page(page.index))
@@ -223,7 +225,7 @@ impl OpenDocument {
             };
             let areas: Vec<[f64; 4]> = self.redactions_on(*page).map(|r| r.rect).collect();
             index.push((*page, pages.len() as i32));
-            pages.push((size, ocr::layer::without(lines, &areas)));
+            pages.push((size, ocr::layer::without(&found.lines, &areas)));
         }
         let built = if pages.is_empty() {
             None
@@ -359,10 +361,13 @@ impl OpenDocument {
 
     /// Lay the text recognized on pages over them when saving: one change
     /// to undo. Pages where nothing was found are left out.
-    pub(super) fn recognized(&mut self, pages: Vec<(PageRef, Vec<ocr::Line>)>) {
+    pub(super) fn recognized(&mut self, pages: Vec<(PageRef, ocr::Recognized)>) {
         let before = self.ocr.len();
-        self.ocr
-            .extend(pages.into_iter().filter(|(_, lines)| !lines.is_empty()));
+        self.ocr.extend(
+            pages
+                .into_iter()
+                .filter(|(_, found)| !found.lines.is_empty()),
+        );
         let added = self.ocr.len() - before;
         if added > 0 {
             self.history.push(Change::Ocr(added));
@@ -373,6 +378,15 @@ impl OpenDocument {
     /// Whether text was recognized on `page`, not yet saved.
     pub(super) fn is_recognized(&self, page: PageRef) -> bool {
         self.ocr.iter().any(|(p, _)| *p == page)
+    }
+
+    /// The text recognized on each page recognized: its latest.
+    fn latest_ocr(&self) -> impl Iterator<Item = &(PageRef, ocr::Recognized)> {
+        self.ocr
+            .iter()
+            .enumerate()
+            .filter(|(i, (page, _))| !self.ocr[i + 1..].iter().any(|(p, _)| p == page))
+            .map(|(_, entry)| entry)
     }
 
     /// The markups on `page`.
@@ -514,7 +528,7 @@ impl OpenDocument {
                 .pages
                 .as_slice()
                 .iter()
-                .filter_map(|&page| self.ocr.iter().find(|(p, _)| *p == page).cloned())
+                .filter_map(|&page| self.ocr.iter().rev().find(|(p, _)| *p == page).cloned())
                 .collect(),
         }
     }
@@ -1252,10 +1266,14 @@ mod insert_tests {
             },
         );
         // Three pages recognized, one of them without text found.
+        let found = |lines: Vec<ocr::Line>| ocr::Recognized {
+            lines,
+            replace: false,
+        };
         doc.recognized(vec![
-            (PageRef::own(0), vec![line("eins")]),
-            (PageRef::own(1), Vec::new()),
-            (PageRef::own(2), vec![line("drei")]),
+            (PageRef::own(0), found(vec![line("eins")])),
+            (PageRef::own(1), found(Vec::new())),
+            (PageRef::own(2), found(vec![line("drei")])),
         ]);
         assert!(doc.is_recognized(PageRef::own(0)) && doc.is_recognized(PageRef::own(2)));
         // Selectable and searchable at once, before saving.
@@ -1300,6 +1318,18 @@ mod insert_tests {
         let edits = doc.edits();
         assert_eq!(edits.ocr.len(), 2);
         assert_eq!(edits.ocr[1].0, PageRef::own(2));
+        // Recognized again, replacing: that counts, until undone.
+        let again = ocr::Recognized {
+            lines: vec![line("zwei")],
+            replace: true,
+        };
+        doc.recognized(vec![(PageRef::own(0), again)]);
+        assert!(doc.edits().ocr[0].1.replace);
+        assert!(doc.page.text().unwrap().contains("zwei"));
+        assert!(!doc.page.text().unwrap().contains("eins"));
+        assert!(doc.undo());
+        assert!(!doc.edits().ocr[0].1.replace);
+        assert!(doc.page.text().unwrap().contains("eins"));
         // Deleted pages need none.
         assert!(doc.delete(&[2]));
         assert_eq!(doc.edits().ocr.len(), 1);

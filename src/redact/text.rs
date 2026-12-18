@@ -62,6 +62,24 @@ pub fn redact_text(
     id: ObjectId,
     areas: &[([f64; 4], [f64; 3])],
 ) -> Result<Redacted, String> {
+    remove_text(doc, id, areas, false)
+}
+
+/// Remove the invisible text of page `id` (such as an earlier recognition
+/// left), keeping everything else. Fails on visible text: that cannot go
+/// without the page changing.
+pub fn strip_invisible_text(doc: &Document, id: ObjectId) -> Result<Redacted, String> {
+    remove_text(doc, id, &[], true)
+}
+
+/// Remove the text of page `id` under `areas`, or with `invisible` its
+/// invisible text.
+fn remove_text(
+    doc: &Document,
+    id: ObjectId,
+    areas: &[([f64; 4], [f64; 3])],
+    invisible: bool,
+) -> Result<Redacted, String> {
     let content = page_content(doc, id)?;
     let mut input = content;
     input.extend_from_slice(format!("\n{END}\n").as_bytes());
@@ -81,6 +99,7 @@ pub fn redact_text(
         doc,
         resources,
         areas: areas.iter().map(|(rect, _)| *rect).collect(),
+        invisible,
         fonts: HashMap::new(),
         stack: Vec::new(),
         graphics: Graphics::default(),
@@ -277,6 +296,8 @@ struct Interpreter<'a> {
     resources: Option<&'a Dictionary>,
     /// The redaction rectangles, user space.
     areas: Vec<[f64; 4]>,
+    /// Instead of the text under them, remove all invisible text.
+    invisible: bool,
     fonts: HashMap<Vec<u8>, Result<Rc<Font>, String>>,
     /// Graphics states saved by `q`, restored by `Q`.
     stack: Vec<Graphics>,
@@ -579,7 +600,15 @@ impl Interpreter<'_> {
                         };
                         let place = mul(glyph, mul(self.text, g.ctm));
                         let bounds = transformed(place, [x1, font.descent, x2, font.ascent]);
-                        let covered = self.covers(bounds);
+                        let covered = if self.invisible {
+                            // Mode 3 only: 7 clips as well.
+                            if g.mode != 3 {
+                                return Err("visible text".into());
+                            }
+                            true
+                        } else {
+                            self.covers(bounds)
+                        };
                         if covered {
                             if g.mode >= 4 {
                                 return Err("text that clips under a redaction".into());

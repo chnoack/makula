@@ -1,13 +1,17 @@
 //! Running the `tesseract` program: which languages it knows, and the
 //! words it finds in page images.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::{Line, Word};
 
 /// The program run.
 const PROGRAM: &str = "tesseract";
+/// What recognition fails with when it was cancelled.
+pub const CANCELLED: &str = "cancelled";
 
 /// The languages Tesseract has data for, by its names (`deu`, `eng`, …),
 /// without `osd` (script detection, no language). Fails if Tesseract is not
@@ -34,50 +38,14 @@ fn parse_languages(listing: &str) -> Vec<String> {
         .collect()
 }
 
-/// Recognize `images` (PNG at `dpi`), several at once, each by a Tesseract
-/// of its own on one thread: the lines found in each, in pixels.
-pub fn recognize_all(
-    images: &[Vec<u8>],
+/// Recognize `image` (a PNG at `dpi`) in `languages`: the lines found, in
+/// pixels. Gives up, stopping Tesseract, once `cancel` is set.
+pub fn recognize(
+    image: &[u8],
     languages: &[String],
     dpi: f64,
-) -> Result<Vec<Vec<Line>>, String> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(images.len().max(1));
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results: Vec<Option<Result<Vec<Line>, String>>> =
-        (0..images.len()).map(|_| None).collect();
-    let slots = std::sync::Mutex::new(&mut results);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(image) = images.get(i) else {
-                        break;
-                    };
-                    let found = recognize(image, languages, dpi);
-                    let failed = found.is_err();
-                    if let Ok(mut slots) = slots.lock() {
-                        slots[i] = Some(found);
-                    }
-                    if failed {
-                        // No more pages for this one: the error ends it all.
-                        next.store(images.len(), std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-            });
-        }
-    });
-    results
-        .into_iter()
-        .map(|r| r.unwrap_or_else(|| Err("Recognition stopped".into())))
-        .collect()
-}
-
-/// Recognize `image` (a PNG at `dpi`) in `languages`: the lines found, in
-/// pixels.
-pub fn recognize(image: &[u8], languages: &[String], dpi: f64) -> Result<Vec<Line>, String> {
+    cancel: &AtomicBool,
+) -> Result<Vec<Line>, String> {
     let mut child = Command::new(PROGRAM)
         .args(["stdin", "stdout", "-l", &languages.join("+"), "--dpi"])
         .arg(format!("{}", dpi.round()))
@@ -89,24 +57,56 @@ pub fn recognize(image: &[u8], languages: &[String], dpi: f64) -> Result<Vec<Lin
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "Tesseract is not installed".to_owned())?;
-    // Written on a thread of its own, so a full output pipe cannot block it.
     let mut stdin = child.stdin.take().ok_or("Tesseract has no input")?;
-    let output = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(image));
-        let output = child.wait_with_output();
+    let mut stdout = child.stdout.take().ok_or("Tesseract has no output")?;
+    let mut stderr = child.stderr.take().ok_or("Tesseract has no output")?;
+    // Its input and output on threads of their own, so neither pipe can
+    // block it, while this one watches for `cancel`.
+    let (status, out, err) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let _ = stdin.write_all(image);
+        });
+        let reader = scope.spawn(move || {
+            let mut out = Vec::new();
+            let _ = stdout.read_to_end(&mut out);
+            out
+        });
+        let errors = scope.spawn(move || {
+            let mut err = Vec::new();
+            let _ = stderr.read_to_end(&mut err);
+            err
+        });
+        let status = loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break None,
+            }
+        };
         let _ = writer.join();
-        output
-    })
-    .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr);
+        (
+            status,
+            reader.join().unwrap_or_default(),
+            errors.join().unwrap_or_default(),
+        )
+    });
+    let Some(status) = status else {
+        return Err(CANCELLED.into());
+    };
+    if !status.success() {
+        let message = String::from_utf8_lossy(&err);
         let message = message
             .lines()
             .find(|l| !l.trim().is_empty())
             .unwrap_or("it failed");
         return Err(format!("Tesseract: {message}"));
     }
-    Ok(parse_tsv(&String::from_utf8_lossy(&output.stdout)))
+    Ok(parse_tsv(&String::from_utf8_lossy(&out)))
 }
 
 /// The lines of words in Tesseract's TSV output: a row per page, block,

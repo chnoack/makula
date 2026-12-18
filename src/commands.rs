@@ -260,7 +260,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::Ocr,
         action: "ocr",
         group: Group::Pages,
-        description: "Recognize text (OCR) on pages without text, with Tesseract",
+        description: "Recognize text (OCR) with Tesseract",
         keys: &["o"],
         footer: None,
     },

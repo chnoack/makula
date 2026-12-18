@@ -102,6 +102,40 @@ pub fn redact_in_place(
     })
 }
 
+/// Remove the invisible text of page `id` of `doc` (poppler shows it
+/// `size` points large), as `redact_in_place` removes text under
+/// redactions. Fails, leaving `doc` as it was, on visible text, or content
+/// this does not understand.
+pub fn strip_invisible_text(
+    doc: &mut Document,
+    id: ObjectId,
+    size: (f64, f64),
+) -> Result<InPlace, String> {
+    let space = PageSpace::of(doc, id, size)?;
+    let stripped = text::strip_invisible_text(doc, id)?;
+    let mut content = Stream::new(Dictionary::new(), stripped.content);
+    let _ = content.compress();
+    let content = doc.add_object(content);
+    doc.get_dictionary_mut(id)
+        .map_err(|e| e.to_string())?
+        .set("Contents", content);
+    Ok(InPlace {
+        removed: stripped
+            .removed
+            .iter()
+            .map(|&glyph| space.to_page_rect(glyph))
+            .collect(),
+        control: stripped.control,
+    })
+}
+
+/// Whether all the text of page `id` of `doc` is invisible, and could be
+/// removed in place: a scan with recognized text, say. Leaves `doc` as it
+/// is.
+pub fn only_invisible_text(doc: &Document, id: ObjectId) -> bool {
+    text::strip_invisible_text(doc, id).is_ok()
+}
+
 /// A page whose text was removed in place, to check.
 pub struct InPlace {
     /// Boxes of the glyphs removed, in poppler's page coordinates.

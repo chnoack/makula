@@ -13,7 +13,7 @@
 //! leaves a broken PDF behind.
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, Permissions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -56,8 +56,9 @@ pub struct Edits {
     /// rewriting what is already there.
     pub markups: Vec<(PageRef, Vec<Markup>)>,
     /// Text recognized on pages, by page: laid over them as invisible text,
-    /// appended like highlights, without the words under redactions.
-    pub ocr: Vec<(PageRef, Vec<ocr::Line>)>,
+    /// appended like highlights, without the words under redactions. Where
+    /// it replaces their text, that goes first (rewriting the file).
+    pub ocr: Vec<(PageRef, ocr::Recognized)>,
 }
 
 /// What to do when writing would invalidate digital signatures of the
@@ -76,6 +77,9 @@ pub struct Saved {
     /// Redacted pages turned into images: their text could not be removed
     /// precisely.
     pub flattened: usize,
+    /// Pages whose text could not be replaced by the text recognized on
+    /// them (it was not just invisible text): kept as they were, without it.
+    pub not_replaced: usize,
 }
 
 /// Why a file was not written.
@@ -143,7 +147,11 @@ impl Edits {
 
     /// Whether the file has to be written anew, not just appended to.
     fn rewrites(&self) -> bool {
-        !self.deleted.is_empty() || self.inserts() || !self.redactions.is_empty()
+        !self.deleted.is_empty()
+            || self.inserts()
+            || !self.redactions.is_empty()
+            // Appended, the text replaced would still be in the file.
+            || self.ocr.iter().any(|(_, recognized)| recognized.replace)
     }
 }
 
@@ -294,7 +302,7 @@ pub(crate) fn writable_target(path: &Path) -> Result<(PathBuf, Option<Permission
 
 /// Parse (and decrypt) a PDF. An empty password also opens files that only
 /// have an owner password.
-fn load(bytes: &[u8], password: Option<&str>) -> Result<Document, String> {
+pub(crate) fn load(bytes: &[u8], password: Option<&str>) -> Result<Document, String> {
     let options = LoadOptions::with_password(password.unwrap_or(""));
     Document::load_mem_with_options(bytes, options).map_err(|e| e.to_string())
 }
@@ -358,7 +366,7 @@ fn is_signed(doc: &Document) -> bool {
 }
 
 /// The page objects of the pages of `doc`, in order.
-fn page_ids(doc: &Document) -> Vec<ObjectId> {
+pub(crate) fn page_ids(doc: &Document) -> Vec<ObjectId> {
     doc.get_pages().into_values().collect()
 }
 
@@ -594,10 +602,11 @@ fn apply_ocr_incrementally(
         return Ok(());
     }
     let geometry = doc.get_prev_documents().clone();
-    for (page, lines) in &edits.ocr {
+    for (page, found) in &edits.ocr {
         let id = ids.get(*page)?;
         let size = highlight::page_size(&geometry, id);
-        ocr::layer::apply_incremental(doc, &geometry, id, size, &recognized(edits, *page, lines))?;
+        let lines = recognized(edits, *page, &found.lines);
+        ocr::layer::apply_incremental(doc, &geometry, id, size, &lines)?;
     }
     Ok(())
 }
@@ -605,13 +614,18 @@ fn apply_ocr_incrementally(
 /// The `lines` recognized on `page`, without the words under the page's
 /// redactions in `edits`.
 fn recognized(edits: &Edits, page: PageRef, lines: &[ocr::Line]) -> Vec<ocr::Line> {
-    let areas: Vec<[f64; 4]> = edits
+    let areas: Vec<[f64; 4]> = redactions_on(edits, page).iter().map(|r| r.rect).collect();
+    ocr::layer::without(lines, &areas)
+}
+
+/// The redactions `edits` makes on `page`.
+fn redactions_on(edits: &Edits, page: PageRef) -> Vec<Redaction> {
+    edits
         .redactions
         .iter()
         .filter(|(p, _)| *p == page)
-        .flat_map(|(_, redactions)| redactions.iter().map(|r| r.rect))
-        .collect();
-    ocr::layer::without(lines, &areas)
+        .flat_map(|(_, redactions)| redactions.iter().copied())
+        .collect()
 }
 
 /// Write the whole (decrypted) document anew, optionally encrypted.
@@ -640,7 +654,13 @@ fn rewrite(
     }
     let imported = copy_inserted_pages(&mut doc, edits)?;
     let ids = PageIds { own, imported };
-    let flattened = redact_pages(&mut doc, &ids, original, edits)?;
+    let mut originals = Originals {
+        original,
+        imports: &edits.imports,
+        files: HashMap::new(),
+    };
+    let flattened = redact_pages(&mut doc, &ids, &mut originals, edits)?;
+    let not_replaced = replace_text(&mut doc, &ids, &mut originals, edits)?;
     // Highlights overlay whatever a page's content now is (flattened or
     // not), before its rotation (read below) changes.
     for (page, highlights) in &edits.highlights {
@@ -654,17 +674,23 @@ fn rewrite(
         markup::apply_rewrite(&mut doc, id, size, markups)?;
     }
     // Recognized text goes on last, after redaction, without what it hid.
-    for (page, lines) in &edits.ocr {
+    for (page, found) in edits.ocr.iter().filter(|(p, _)| !not_replaced.contains(p)) {
         let id = ids.get(*page)?;
         let size = highlight::page_size(&doc, id);
-        ocr::layer::apply_rewrite(&mut doc, id, size, &recognized(edits, *page, lines))?;
+        let lines = recognized(edits, *page, &found.lines);
+        ocr::layer::apply_rewrite(&mut doc, id, size, &lines)?;
     }
     // Rotations add to the page's own: after flattening, which keeps it.
     let (order, rotations) = (ids.order(edits)?, ids.rotations(edits)?);
     for (id, dict) in changed_pages(&doc, &rotations, order.as_deref())? {
         doc.objects.insert(id, Object::Dictionary(dict));
     }
-    if !edits.deleted.is_empty() || order.is_some() || !edits.redactions.is_empty() {
+    if !edits.deleted.is_empty()
+        || order.is_some()
+        || !edits.redactions.is_empty()
+        // The text replaced must not stay in the file.
+        || edits.ocr.iter().any(|(_, found)| found.replace)
+    {
         // Drop what only deleted pages (or old page tree nodes) used:
         // images, fonts, contents.
         doc.prune_objects();
@@ -686,27 +712,31 @@ fn rewrite(
     }
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| e.to_string())?;
-    Ok((out, Saved { flattened }))
+    Ok((
+        out,
+        Saved {
+            flattened,
+            not_replaced: not_replaced.len(),
+        },
+    ))
 }
 
-/// Redact the pages `edits` redacts: remove the text under the
-/// redactions, check the result, and flatten the pages where that fails,
-/// rendering them from the files they come from: `original` (the
-/// document's own, with its password) or the inserted ones. Returns how
-/// many pages were flattened.
-fn redact_pages(
-    doc: &mut Document,
-    ids: &PageIds,
-    original: (&[u8], Option<&str>),
-    edits: &Edits,
-) -> Result<usize, String> {
-    let mut files: HashMap<usize, poppler::Document> = HashMap::new();
-    let mut source = |page: PageRef| -> Result<poppler::Page, String> {
-        if let std::collections::hash_map::Entry::Vacant(entry) = files.entry(page.file) {
+/// The pages as their files have them, opened with poppler to render and
+/// check them: the document's own file (with its password) and the
+/// inserted ones.
+struct Originals<'a> {
+    original: (&'a [u8], Option<&'a str>),
+    imports: &'a [Import],
+    files: HashMap<usize, poppler::Document>,
+}
+
+impl Originals<'_> {
+    fn page(&mut self, page: PageRef) -> Result<poppler::Page, String> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.files.entry(page.file) {
             let (bytes, password) = match page.file {
-                0 => (gtk::glib::Bytes::from(original.0), original.1),
+                0 => (gtk::glib::Bytes::from(self.original.0), self.original.1),
                 n => {
-                    let import = edits
+                    let import = self
                         .imports
                         .get(n - 1)
                         .ok_or("An inserted file is missing")?;
@@ -715,19 +745,30 @@ fn redact_pages(
                 }
             };
             let file = poppler::Document::from_bytes(&bytes, password)
-                .map_err(|e| format!("Could not render a page to redact: {}", e.message()))?;
+                .map_err(|e| format!("Could not render a page: {}", e.message()))?;
             entry.insert(file);
         }
-        files[&page.file]
+        self.files[&page.file]
             .page(page.index)
             .ok_or_else(|| format!("Page {} not found", page.index + 1))
-    };
+    }
+}
 
+/// Redact the pages `edits` redacts: remove the text under the
+/// redactions, check the result, and flatten the pages where that fails,
+/// rendering them from the files they come from. Returns how many pages
+/// were flattened.
+fn redact_pages(
+    doc: &mut Document,
+    ids: &PageIds,
+    originals: &mut Originals,
+    edits: &Edits,
+) -> Result<usize, String> {
     let mut flattened = 0;
     let mut edited = Vec::new();
     for (page, redactions) in &edits.redactions {
         let id = ids.get(*page)?;
-        let original = source(*page)?;
+        let original = originals.page(*page)?;
         match redact::redact_in_place(doc, id, original.size(), redactions) {
             Ok(in_place) => edited.push((id, original, redactions, in_place)),
             Err(_) => {
@@ -761,6 +802,71 @@ fn redact_pages(
         }
     }
     Ok(flattened)
+}
+
+/// Remove the text that recognized text replaces, from the pages it was
+/// recognized on (after their redaction): their invisible text (what an
+/// earlier recognition left on a scan), in place and checked like
+/// redaction. A page is never made an image for it: one whose text cannot
+/// be removed so (visible text, say) stays as it was, without the new text.
+/// Returns those pages.
+fn replace_text(
+    doc: &mut Document,
+    ids: &PageIds,
+    originals: &mut Originals,
+    edits: &Edits,
+) -> Result<HashSet<PageRef>, String> {
+    let mut kept = HashSet::new();
+    let mut stripped = Vec::new();
+    for (page, _) in edits.ocr.iter().filter(|(_, found)| found.replace) {
+        let id = ids.get(*page)?;
+        let original = originals.page(*page)?;
+        let before = doc
+            .get_dictionary(id)
+            .map_err(|e| e.to_string())?
+            .get(b"Contents")
+            .ok()
+            .cloned();
+        match redact::strip_invisible_text(doc, id, original.size()) {
+            Ok(in_place) => stripped.push((*page, id, before, original, in_place)),
+            Err(_) => {
+                kept.insert(*page);
+            }
+        }
+    }
+    if stripped.is_empty() {
+        return Ok(kept);
+    }
+    let pages: Vec<(ObjectId, &[u8])> = stripped
+        .iter()
+        .map(|(_, id, _, _, in_place)| (*id, &in_place.control[..]))
+        .collect();
+    let check = only_pages(doc, &pages)?;
+    for (i, (page, id, before, original, in_place)) in stripped.into_iter().enumerate() {
+        let i = 2 * i as i32;
+        let redactions = redactions_on(edits, page);
+        // No text left, and the page looks as it did.
+        let passed = match (check.page(i), check.page(i + 1)) {
+            (Some(edited), Some(control)) => {
+                edited.text().is_none_or(|t| t.trim().is_empty())
+                    && redact::verify(&edited, &control, &original, &redactions, &in_place.removed)
+                        .is_ok()
+            }
+            _ => false,
+        };
+        if !passed {
+            // Back as it was.
+            let dict = doc.get_dictionary_mut(id).map_err(|e| e.to_string())?;
+            match before {
+                Some(contents) => dict.set("Contents", contents),
+                None => {
+                    dict.remove(b"Contents");
+                }
+            }
+            kept.insert(page);
+        }
+    }
+    Ok(kept)
 }
 
 /// `doc` with only `pages`, each followed by a copy of it with other
