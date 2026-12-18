@@ -290,9 +290,8 @@ impl Viewer {
             state.drag = None;
             state.search = None;
             state.search_generation += 1;
-            state.redacting = false;
+            state.tool = Default::default();
             state.redact_drag = None;
-            state.marking_up = false;
             state.markup_drag = None;
             state.pending_markup = None;
         }

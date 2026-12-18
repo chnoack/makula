@@ -8,6 +8,7 @@ use gtk::prelude::*;
 
 use super::Viewer;
 use super::draw::Rendered;
+use super::tool::Tool;
 use crate::redact::Redaction;
 use crate::selection::Selection;
 
@@ -19,29 +20,40 @@ const SAMPLE_DISTANCE: f64 = 3.0;
 const WHITE: [f64; 3] = [1.0, 1.0, 1.0];
 
 impl Viewer {
-    /// Turn redact mode on or off.
-    pub(super) fn set_redacting(&self, on: bool) {
+    /// Arm `tool` for one drag, or put an armed one away (`Tool::Select`):
+    /// e.g. to cancel it (Esc, or its key again) before it is used. Closes
+    /// the markup popover, as there is then nothing pending for it.
+    pub(super) fn set_tool(&self, tool: Tool) {
         {
             let mut state = self.0.state.borrow_mut();
             if state.doc.is_none() {
                 return;
             }
-            state.redacting = on;
+            state.tool = tool;
             state.redact_drag = None;
-            if on {
+            state.markup_drag = None;
+            if tool.draws() {
                 state.selection = Selection::None;
                 state.drag = None;
-                state.marking_up = false;
-                state.markup_drag = None;
             }
         }
-        if on {
-            self.0.markup_popover.popdown();
-        }
-        self.0
-            .canvas
-            .set_cursor_from_name(Some(if on { "crosshair" } else { "default" }));
+        self.0.markup_popover.popdown();
+        let cursor = if tool.draws() { "crosshair" } else { "default" };
+        self.0.canvas.set_cursor_from_name(Some(cursor));
         self.update_view();
+    }
+
+    /// Put the armed tool away once its one drag (or click) is done,
+    /// without closing the popover it may have just opened — unlike
+    /// `set_tool`.
+    pub(super) fn tool_used(&self) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            state.tool = state.tool.used();
+            state.redact_drag = None;
+            state.markup_drag = None;
+        }
+        self.0.canvas.set_cursor_from_name(Some("default"));
     }
 
     /// Start dragging a redaction rectangle at the canvas point `(x, y)`
@@ -80,7 +92,8 @@ impl Viewer {
                 self.sync_redactions();
             }
         }
-        self.set_redacting(false);
+        self.tool_used();
+        self.update_view();
     }
 
     /// Show the redactions in the thumbnails.

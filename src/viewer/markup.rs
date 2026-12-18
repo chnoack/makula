@@ -127,46 +127,6 @@ impl Viewer {
         self.0.markup_popover.is_visible()
     }
 
-    /// Turn markup mode on or off, e.g. to cancel it (Esc, or pressing `a`
-    /// again) before using its one shot — unlike `stop_marking_up`, this
-    /// also closes the popover, since there is then nothing pending for it
-    /// to offer.
-    pub(super) fn set_marking_up(&self, on: bool) {
-        {
-            let mut state = self.0.state.borrow_mut();
-            if state.doc.is_none() {
-                return;
-            }
-            state.marking_up = on;
-            state.markup_drag = None;
-            if on {
-                state.selection = Selection::None;
-                state.drag = None;
-                state.redacting = false;
-                state.redact_drag = None;
-            }
-        }
-        if !on {
-            self.0.markup_popover.popdown();
-        }
-        self.0
-            .canvas
-            .set_cursor_from_name(Some(if on { "crosshair" } else { "default" }));
-        self.update_view();
-    }
-
-    /// Leave markup mode once its one shot (a drag, or a click on an
-    /// existing markup) has been used, without closing the popover that
-    /// action may have just opened — unlike `set_marking_up(false)`.
-    fn stop_marking_up(&self) {
-        {
-            let mut state = self.0.state.borrow_mut();
-            state.marking_up = false;
-            state.markup_drag = None;
-        }
-        self.0.canvas.set_cursor_from_name(Some("default"));
-    }
-
     /// Start dragging a markup rectangle at the canvas point `(x, y)`
     /// (ignored if it is off the page), or, if `(x, y)` is already inside
     /// one, open the popover to edit that one instead — its color, its
@@ -186,7 +146,7 @@ impl Viewer {
                 .and_then(|doc| doc.markup_at(doc.current, point))
         };
         if let Some(index) = existing {
-            self.stop_marking_up();
+            self.tool_used();
             self.edit_markup(index);
             return;
         }
@@ -233,7 +193,7 @@ impl Viewer {
     /// not.
     pub(super) fn end_markup(&self) {
         let drag = self.0.state.borrow_mut().markup_drag.take();
-        self.stop_marking_up();
+        self.tool_used();
         let Some((a, b)) = drag else {
             return;
         };

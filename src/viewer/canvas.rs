@@ -1,5 +1,6 @@
 //! Mouse input on the page: text selection, context menu, scrolling, pinch.
 
+use super::tool::{self, Release, Tool};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
@@ -49,10 +50,6 @@ pub(super) struct Drag {
     pub(super) granularity: Granularity,
 }
 
-/// Moves shorter than this, in logical pixels, between press and release
-/// are clicks, not drags.
-const CLICK_SLOP: f64 = 3.0;
-
 impl Viewer {
     /// Wire every input controller on the canvas: the draw callback, resize,
     /// drag (text selection or, in redact mode, drawing a redaction),
@@ -82,54 +79,42 @@ impl Viewer {
         drag.connect_drag_begin(move |_, x, y| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.0.canvas.grab_focus();
-                let (redacting, marking_up) = {
-                    let state = viewer.0.state.borrow();
-                    (state.redacting, state.marking_up)
+                let tool = {
+                    let mut state = viewer.0.state.borrow_mut();
+                    state.pressed_with = state.tool;
+                    state.tool
                 };
-                if redacting {
-                    viewer.begin_redaction(x, y);
-                } else if marking_up {
-                    viewer.begin_markup(x, y);
-                } else {
-                    viewer.begin_selection(x, y);
+                match tool {
+                    Tool::Redact => viewer.begin_redaction(x, y),
+                    Tool::Markup => viewer.begin_markup(x, y),
+                    Tool::Select => viewer.begin_selection(x, y),
                 }
             }
         });
         let weak = self.weak();
         drag.connect_drag_update(move |gesture, dx, dy| {
             if let (Some(viewer), Some((x, y))) = (Self::upgrade(&weak), gesture.start_point()) {
-                let (redacting, marking_up) = {
-                    let state = viewer.0.state.borrow();
-                    (state.redacting, state.marking_up)
-                };
-                if redacting {
-                    viewer.update_redaction(x + dx, y + dy);
-                } else if marking_up {
-                    viewer.update_markup(x + dx, y + dy);
-                } else {
-                    viewer.update_selection(x + dx, y + dy);
+                let tool = viewer.0.state.borrow().pressed_with;
+                match tool {
+                    Tool::Redact => viewer.update_redaction(x + dx, y + dy),
+                    Tool::Markup => viewer.update_markup(x + dx, y + dy),
+                    Tool::Select => viewer.update_selection(x + dx, y + dy),
                 }
             }
         });
         let weak = self.weak();
         drag.connect_drag_end(move |gesture, dx, dy| {
             if let Some(viewer) = Self::upgrade(&weak) {
-                let (redacting, marking_up) = {
-                    let state = viewer.0.state.borrow();
-                    (state.redacting, state.marking_up)
-                };
-                if redacting {
-                    viewer.end_redaction();
-                } else if marking_up {
-                    viewer.end_markup();
-                } else {
-                    viewer.end_selection();
-                    // A click, not a drag, on a markup not yet saved
-                    // opens it to edit.
-                    if dx.hypot(dy) < CLICK_SLOP
-                        && let Some((x, y)) = gesture.start_point()
-                    {
-                        viewer.edit_markup_at(x, y);
+                let tool = viewer.0.state.borrow().pressed_with;
+                match tool::release(tool, (dx, dy)) {
+                    Release::Redaction => viewer.end_redaction(),
+                    Release::Markup => viewer.end_markup(),
+                    Release::Selection { edit } => {
+                        viewer.end_selection();
+                        // A click on a markup not yet saved opens it to edit.
+                        if edit && let Some((x, y)) = gesture.start_point() {
+                            viewer.edit_markup_at(x, y);
+                        }
                     }
                 }
             }
@@ -194,10 +179,7 @@ impl Viewer {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.0.state.borrow_mut().pointer = Some((x, y));
                 let over_page = viewer.layout().is_some_and(|l| l.contains(x, y));
-                let drawing = {
-                    let state = viewer.0.state.borrow();
-                    state.redacting || state.marking_up
-                };
+                let drawing = viewer.0.state.borrow().tool.draws();
                 let over_markup = !drawing && over_page && viewer.markup_under(x, y).is_some();
                 viewer
                     .0

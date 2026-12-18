@@ -28,6 +28,7 @@ mod highlight;
 mod markup;
 mod navigation;
 mod redact;
+mod tool;
 
 use canvas::{ClickTracker, Drag};
 use document::OpenDocument;
@@ -61,12 +62,13 @@ struct State {
     search: Option<Search>,
     /// Bumped whenever a search starts or stops, to cancel stale workers.
     search_generation: u64,
-    /// Dragging draws redactions instead of selecting text.
-    redacting: bool,
+    /// What dragging on the page does: select text, or draw one
+    /// redaction or markup.
+    tool: tool::Tool,
+    /// The tool armed when the mouse button went down, for its release.
+    pressed_with: tool::Tool,
     /// The redaction being dragged: its corners in page points.
     redact_drag: Option<((f64, f64), (f64, f64))>,
-    /// Dragging draws a rectangle markup instead of selecting text.
-    marking_up: bool,
     /// The markup rectangle being dragged: its corners in page points.
     markup_drag: Option<((f64, f64), (f64, f64))>,
     /// The markup just drawn, waiting for a color choice in the popover
@@ -408,17 +410,16 @@ impl Viewer {
             Command::SelectDocument => self.set_selection(Selection::Document),
             // Esc closes the thumbnails first, then clears the selection.
             Command::Redact => {
-                let on = self.0.state.borrow().redacting;
-                self.set_redacting(!on);
+                let tool = self.0.state.borrow().tool.pressed(tool::Tool::Redact);
+                self.set_tool(tool);
             }
             Command::Markup => {
-                let on = self.0.state.borrow().marking_up;
-                self.set_marking_up(!on);
+                let tool = self.0.state.borrow().tool.pressed(tool::Tool::Markup);
+                self.set_tool(tool);
             }
-            // Esc leaves redact or markup mode first.
-            Command::ClearSelection if self.0.state.borrow().redacting => self.set_redacting(false),
-            Command::ClearSelection if self.0.state.borrow().marking_up => {
-                self.set_marking_up(false)
+            // Esc puts an armed redact or markup tool away first.
+            Command::ClearSelection if self.0.state.borrow().tool.cancelled().is_some() => {
+                self.set_tool(tool::Tool::Select)
             }
             Command::ClearSelection if self.0.search_bar.is_search_mode() => {
                 self.close_search_bar()
@@ -577,10 +578,12 @@ impl Viewer {
             .filter(|(page, _)| doc.pages.position_of(*page).is_some())
             .count();
         let status = match (search_status, &state.search) {
-            _ if state.redacting => {
+            _ if state.tool == tool::Tool::Redact => {
                 "Redact: drag once over what to remove when saving · Esc to cancel".to_owned()
             }
-            _ if state.marking_up => "Mark: drag once to mark an area · Esc to cancel".to_owned(),
+            _ if state.tool == tool::Tool::Markup => {
+                "Mark: drag once to mark an area · Esc to cancel".to_owned()
+            }
             (Some(found), Some(search)) if state.selection.is_none() => {
                 format!("“{}”: {found}", search.query)
             }
@@ -629,8 +632,7 @@ impl Viewer {
             // Esc has something to close or clear.
             Command::ClearSelection => {
                 !state.selection.is_none()
-                    || state.redacting
-                    || state.marking_up
+                    || state.tool.draws()
                     || self.0.split.shows_sidebar()
                     || self.0.search_bar.is_search_mode()
                     || state.search.is_some()
