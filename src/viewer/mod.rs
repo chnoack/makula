@@ -439,10 +439,9 @@ impl Viewer {
             Command::Open => self.choose_file(),
             Command::Save => self.save(|_, _| {}),
             Command::SaveAs => self.save_as(),
-            Command::Help => dialogs::show_help(&self.0.window),
-            Command::About => {
+            Command::Help => {
                 let info = self.0.state.borrow().doc.as_ref().map(OpenDocument::info);
-                dialogs::show_info(&self.0.window, info);
+                dialogs::show_help(&self.0.window, info);
             }
             Command::Quit => {
                 // Close every window; each one asks about unsaved changes
@@ -608,10 +607,7 @@ impl Viewer {
     /// (and with it of buttons and menu entries). `scale` is the current zoom.
     fn can_execute(&self, command: Command, state: &State, scale: f64) -> bool {
         let Some(doc) = state.doc.as_ref() else {
-            return matches!(
-                command,
-                Command::Open | Command::Help | Command::About | Command::Quit
-            );
+            return matches!(command, Command::Open | Command::Help | Command::Quit);
         };
         let index = doc.position();
         let has_matches = state.search.as_ref().is_some_and(|s| s.total() > 0);
@@ -660,7 +656,6 @@ impl Viewer {
             | Command::SelectPage
             | Command::SelectDocument
             | Command::Help
-            | Command::About
             | Command::Quit => true,
         }
     }

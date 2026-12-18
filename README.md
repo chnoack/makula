@@ -55,7 +55,7 @@ Built with GTK 4, libadwaita and Poppler.
   clickable, so these commands also work with the mouse. The right side shows
   what is selected
 - **Right-click menu** with copy, selection, zoom, rotation and save
-- **Help** (`?`) and **About** (`i`) dialogs
+- **Help** (`?`): about the app, the open document, all shortcuts and mouse gestures in one dialog
 
 ## Keyboard
 
@@ -85,8 +85,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `o`                       | Open a document (also `Ctrl+O`)                              |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
 | `S`                       | Save As: new name / folder, optional password, or pages as PNG / JPEG XL images (also `Ctrl+Shift+S`) |
-| `?`                       | Navigation and shortcut help                                 |
-| `i`                       | Application information                                      |
+| `?`                       | Help: about, document, navigation & shortcuts, mouse         |
 | `q`                       | Quit, asking to save unsaved changes (also `Ctrl+Q`)         |
 
 ## Mouse and touchpad

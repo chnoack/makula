@@ -1,10 +1,10 @@
-//! The help (`?`) and info (`i`) modals.
+//! The help dialog (`?`), in four sections: about the app (name, icon,
+//! version, license, links), the open document's properties, navigation &
+//! shortcuts, and the mouse.
 //!
-//! The help dialog's keyboard section is generated entirely from
-//! `commands::COMMANDS`, so it always matches the real bindings; only the
-//! mouse section below is written out by hand. The info dialog shows the
-//! app itself (name, icon, version), the open document's properties, and
-//! the usual about details (license, links) that don't fit alongside them.
+//! The shortcuts are generated entirely from `commands::COMMANDS`, so they
+//! always match the real bindings; only the mouse section is written out by
+//! hand.
 
 use adw::prelude::*;
 use gtk::gdk;
@@ -44,54 +44,6 @@ fn row(title: &str, keys: &[&str]) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(title).build();
     row.add_suffix(&keycaps(keys));
     row
-}
-
-/// Show the "Navigation & Shortcuts" dialog, one group per section, plus a
-/// hand-written mouse section.
-pub fn show_help(parent: &impl IsA<gtk::Widget>) {
-    let page = adw::PreferencesPage::new();
-
-    for group in Group::ALL {
-        let prefs = adw::PreferencesGroup::builder()
-            .title(group.title())
-            .build();
-        for info in COMMANDS.iter().filter(|c| c.group == group) {
-            prefs.add(&row(info.description, info.keys));
-        }
-        page.add(&prefs);
-    }
-
-    let mouse = adw::PreferencesGroup::builder()
-        .title("Mouse")
-        .description("Every keyboard command is also a clickable entry in the footer.")
-        .build();
-    for (title, keys) in [
-        ("Select text", &["Drag"][..]),
-        ("Select a word", &["Double-click"]),
-        ("Select a line", &["Triple-click"]),
-        ("Clear the selection", &["Click"]),
-        ("Turn pages (pan when zoomed in)", &["Scroll", "‹ ›"]),
-        ("Go to a page", &["Click thumbnail"]),
-        ("Zoom", &["Ctrl+Scroll", "Pinch"]),
-        ("Rotate the page", &["↺ ↻"]),
-        ("Open a document", &["Drop file"]),
-        ("Copy or select all", &["Right-click"]),
-    ] {
-        mouse.add(&row(title, keys));
-    }
-    page.add(&mouse);
-
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&page));
-
-    let dialog = adw::Dialog::builder()
-        .title("Navigation & Shortcuts")
-        .content_width(520)
-        .content_height(640)
-        .child(&toolbar)
-        .build();
-    dialog.present(Some(parent));
 }
 
 /// Facts about the open document, shown in the info dialog's "Document"
@@ -145,21 +97,35 @@ fn human_size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// Show the "Info" dialog: the app's name, icon and version; the open
-/// document's properties, if any; and the usual about details (license,
-/// links).
-pub fn show_info(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>) {
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
+/// A section of the help dialog: a heading that opens and closes it, over
+/// `content`, its groups. Closed at first.
+fn section(title: &str, content: &gtk::Box) -> gtk::Expander {
+    let heading = gtk::Label::builder()
+        .label(title)
+        .css_classes(["title-3"])
+        .xalign(0.0)
         .build();
+    content.set_margin_top(12);
+    gtk::Expander::builder()
+        .label_widget(&heading)
+        .child(content)
+        .expanded(false)
+        .build()
+}
 
+/// The groups of a section, one above the other.
+fn groups() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .build()
+}
+
+/// The app's icon, name and version, side by side.
+fn app_header() -> gtk::Box {
     let header = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(12)
-        .margin_top(24)
-        .margin_bottom(12)
-        .margin_start(24)
-        .margin_end(24)
         .build();
     let icon = app_icon();
     icon.set_pixel_size(64);
@@ -169,7 +135,7 @@ pub fn show_info(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>)
         .build();
     let name = gtk::Label::builder()
         .label(crate::APP_NAME)
-        .css_classes(["title-2"])
+        .css_classes(["title-3"])
         .xalign(0.0)
         .build();
     let version = gtk::Label::builder()
@@ -181,44 +147,125 @@ pub fn show_info(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>)
     texts.append(&version);
     header.append(&icon);
     header.append(&texts);
-    content.append(&header);
+    header
+}
 
-    let page = adw::PreferencesPage::new();
+/// Show the help dialog: the app's icon, name, version and what it is on
+/// top, then sections to open on their own: about the app (developer,
+/// license, links);
+/// the open document's properties (`document`, `None` when none is open);
+/// navigation & shortcuts, one group per section of commands; and the
+/// mouse.
+pub fn show_help(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>) {
+    let sections = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
 
-    if let Some(doc) = document {
-        let group = adw::PreferencesGroup::builder().title("Document").build();
-        group.add(&value_row("Path", &doc.path));
-        let size = doc.size.map(human_size).unwrap_or_else(|| "—".to_owned());
-        group.add(&value_row("Size", &size));
-        group.add(&value_row("Pages", &doc.pages.to_string()));
-        group.add(&value_row("Encrypted", if doc.encrypted { "Yes" } else { "No" }));
-        group.add(&value_row("Signed", if doc.signed { "Yes" } else { "No" }));
-        page.add(&group);
-    }
-
-    let about = adw::PreferencesGroup::builder()
-        .title("About")
-        .description(
+    // Always in view, above the sections: what this is.
+    sections.append(&app_header());
+    let abstract_ = gtk::Label::builder()
+        .label(
             "A clean, native PDF previewer for Linux and macOS.\n\
              Built with Rust, GTK 4, libadwaita and Poppler.",
         )
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label"])
+        .margin_bottom(6)
         .build();
-    about.add(&value_row("Developer", "chnoack"));
-    about.add(&value_row("License", "MIT"));
-    about.add(&value_row("Copyright", crate::COPYRIGHT));
-    about.add(&link_row("Website", crate::REPOSITORY));
-    about.add(&link_row("Issues", &format!("{}/issues", crate::REPOSITORY)));
-    page.add(&about);
+    sections.append(&abstract_);
 
-    content.append(&page);
+    let about = groups();
+    let details = adw::PreferencesGroup::new();
+    details.add(&value_row("Developer", "chnoack"));
+    details.add(&value_row("License", "MIT"));
+    details.add(&value_row("Copyright", crate::COPYRIGHT));
+    details.add(&link_row("Website", crate::REPOSITORY));
+    details.add(&link_row(
+        "Issues",
+        &format!("{}/issues", crate::REPOSITORY),
+    ));
+    about.append(&details);
+    sections.append(&section("About", &about));
 
+    let document_section = groups();
+    let group = adw::PreferencesGroup::new();
+    match document {
+        Some(doc) => {
+            group.add(&value_row("Path", &doc.path));
+            let size = doc.size.map(human_size).unwrap_or_else(|| "—".to_owned());
+            group.add(&value_row("Size", &size));
+            group.add(&value_row("Pages", &doc.pages.to_string()));
+            group.add(&value_row(
+                "Encrypted",
+                if doc.encrypted { "Yes" } else { "No" },
+            ));
+            group.add(&value_row("Signed", if doc.signed { "Yes" } else { "No" }));
+        }
+        None => group.add(
+            &adw::ActionRow::builder()
+                .title("No document is open")
+                .build(),
+        ),
+    }
+    document_section.append(&group);
+    sections.append(&section("Document", &document_section));
+
+    let shortcuts = groups();
+    for group in Group::ALL {
+        let prefs = adw::PreferencesGroup::builder()
+            .title(group.title())
+            .build();
+        for info in COMMANDS.iter().filter(|c| c.group == group) {
+            prefs.add(&row(info.description, info.keys));
+        }
+        shortcuts.append(&prefs);
+    }
+    sections.append(&section("Navigation & Shortcuts", &shortcuts));
+
+    let mouse = groups();
+    let gestures = adw::PreferencesGroup::builder()
+        .description("Every keyboard command is also a clickable entry in the footer.")
+        .build();
+    for (title, keys) in [
+        ("Select text", &["Drag"][..]),
+        ("Select a word", &["Double-click"]),
+        ("Select a line", &["Triple-click"]),
+        ("Clear the selection", &["Click"]),
+        ("Edit a mark not yet saved", &["Click the mark"]),
+        ("Turn pages (pan when zoomed in)", &["Scroll", "‹ ›"]),
+        ("Go to a page", &["Click thumbnail"]),
+        ("Zoom", &["Ctrl+Scroll", "Pinch"]),
+        ("Rotate the page", &["↺ ↻"]),
+        ("Open a document", &["Drop file"]),
+        ("Copy or select all", &["Right-click"]),
+    ] {
+        gestures.add(&row(title, keys));
+    }
+    mouse.append(&gestures);
+    sections.append(&section("Mouse", &mouse));
+
+    let clamp = adw::Clamp::builder()
+        .maximum_size(560)
+        .child(&sections)
+        .build();
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&clamp)
+        .build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
-    toolbar.set_content(Some(&content));
+    toolbar.set_content(Some(&scrolled));
 
     let dialog = adw::Dialog::builder()
-        .title("Info")
-        .content_width(440)
+        .title("Help")
+        .content_width(560)
         .child(&toolbar)
         .build();
     dialog.present(Some(parent));

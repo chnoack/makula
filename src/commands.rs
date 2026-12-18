@@ -45,7 +45,6 @@ pub enum Command {
     Save,
     SaveAs,
     Help,
-    About,
     Quit,
 }
 
@@ -372,17 +371,9 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::Help,
         action: "help",
         group: Group::Application,
-        description: "Show navigation and shortcuts",
+        description: "Show help: about, document, shortcuts and mouse",
         keys: &["?"],
         footer: Some(("?", "Help")),
-    },
-    CommandInfo {
-        command: Command::About,
-        action: "about",
-        group: Group::Application,
-        description: "Show app and document information",
-        keys: &["i"],
-        footer: Some(("i", "Info")),
     },
     CommandInfo {
         command: Command::Quit,
@@ -512,7 +503,6 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::s => Some(Save),
         Key::S => Some(SaveAs),
         Key::question => Some(Help),
-        Key::i => Some(About),
         Key::q => Some(Quit),
         _ => None,
     }
@@ -540,7 +530,7 @@ mod tests {
         assert_eq!(for_key(Key::Escape, none), Some(Command::ClearSelection));
         assert_eq!(for_key(Key::q, none), Some(Command::Quit));
         assert_eq!(for_key(Key::question, M::SHIFT_MASK), Some(Command::Help));
-        assert_eq!(for_key(Key::i, none), Some(Command::About));
+        assert_eq!(for_key(Key::i, none), None);
         assert_eq!(for_key(Key::s, none), Some(Command::Save));
         assert_eq!(for_key(Key::m, none), Some(Command::ToggleSidebar));
         assert_eq!(for_key(Key::slash, none), Some(Command::Search));
@@ -656,7 +646,6 @@ mod tests {
             Command::Save,
             Command::SaveAs,
             Command::Help,
-            Command::About,
             Command::Quit,
         ];
         assert_eq!(COMMANDS.len(), all.len());
