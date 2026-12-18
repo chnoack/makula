@@ -5,7 +5,7 @@
 //! the viewer's shared `state` (zoom, pan), which `draw.rs` then renders.
 
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 
 use super::Viewer;
 use super::document::OpenDocument;
@@ -220,12 +220,101 @@ impl Viewer {
     /// Insert the pages of `document`, opened from `source`, after the
     /// chosen pages, and select them.
     pub(super) fn insert_pages(&self, source: crate::save::Import, document: poppler::Document) {
+        let chosen = self.chosen_pages();
+        let Some(n_pages) = self
+            .0
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .map(OpenDocument::n_pages)
+        else {
+            return;
+        };
+        let n = document.n_pages();
+        let after = match chosen[..] {
+            [page] => format!("After page {}", page + 1),
+            _ => "After the selected pages".to_owned(),
+        };
+        let pages = match n {
+            1 => "its page".to_owned(),
+            n => format!("its {n} pages"),
+        };
+        // The places, in their order in the document; in a document of one
+        // page, after it is the end: no need to ask.
+        let mut places = vec![(Place::Start, "At the beginning".to_owned())];
+        if n_pages > 1 {
+            places.push((Place::After, after));
+        }
+        places.push((Place::End, "At the end".to_owned()));
+        let default = if n_pages > 1 {
+            Place::After
+        } else {
+            Place::End
+        };
+
+        // A list to choose from, not a button each: the dialog would stack
+        // buttons in reverse order when they don't fit side by side.
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let chosen_place = std::rc::Rc::new(std::cell::Cell::new(default));
+        let mut group: Option<gtk::CheckButton> = None;
+        for (place, label) in places {
+            let check = gtk::CheckButton::builder()
+                .active(place == default)
+                .valign(gtk::Align::Center)
+                .build();
+            check.set_group(group.as_ref());
+            group.get_or_insert_with(|| check.clone());
+            let chosen_place = chosen_place.clone();
+            check.connect_toggled(move |check| {
+                if check.is_active() {
+                    chosen_place.set(place);
+                }
+            });
+            let row = adw::ActionRow::builder()
+                .title(label)
+                .activatable_widget(&check)
+                .build();
+            row.add_prefix(&check);
+            list.append(&row);
+        }
+
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Insert “{}”", source.name))
+            .body(format!("Where in this document should {pages} go?"))
+            .extra_child(&list)
+            .close_response("cancel")
+            .default_response("insert")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("insert", "_Insert")]);
+        dialog.set_response_appearance("insert", adw::ResponseAppearance::Suggested);
+        let weak = self.weak();
+        dialog.choose(
+            Some(&self.0.window),
+            gio::Cancellable::NONE,
+            move |response| {
+                if response != "insert" {
+                    return;
+                }
+                if let Some(viewer) = Self::upgrade(&weak) {
+                    let gap = chosen_place.get().gap(&chosen, n_pages);
+                    viewer.insert_pages_at(source, document, gap);
+                }
+            },
+        );
+    }
+
+    /// Insert the pages of `document`, read from `source`, at `gap` (the
+    /// position they start at).
+    fn insert_pages_at(&self, source: crate::save::Import, document: poppler::Document, gap: i32) {
         // Not while saving: the saved file replaces the document.
         if self.0.saving.get() {
             self.toast("Pages cannot be inserted while saving");
             return;
         }
-        let gap = self.chosen_pages().into_iter().max().map_or(0, |p| p + 1);
         let n = document.n_pages();
         let sidebar = &self.0.sidebar;
         let inserted = self.edit_pages(|doc| {
@@ -359,5 +448,44 @@ impl Viewer {
             _ => {}
         }
         glib::Propagation::Stop
+    }
+}
+
+/// Where inserted pages go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Start,
+    /// After the last of the chosen pages (the selected thumbnails, or the
+    /// current page).
+    After,
+    End,
+}
+
+impl Place {
+    /// The position the inserted pages start at, in a document of `n_pages`
+    /// with `chosen` pages.
+    fn gap(self, chosen: &[i32], n_pages: i32) -> i32 {
+        match self {
+            Place::Start => 0,
+            Place::After => chosen.iter().max().map_or(n_pages, |p| p + 1),
+            Place::End => n_pages,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Place;
+
+    #[test]
+    fn inserted_pages_go_where_chosen() {
+        assert_eq!(Place::Start.gap(&[4], 10), 0);
+        assert_eq!(Place::End.gap(&[4], 10), 10);
+        assert_eq!(Place::After.gap(&[4], 10), 5);
+        // After the last of several selected pages.
+        assert_eq!(Place::After.gap(&[2, 7, 3], 10), 8);
+        // After the last page: at the end.
+        assert_eq!(Place::After.gap(&[9], 10), 10);
+        assert_eq!(Place::After.gap(&[], 10), 10);
     }
 }

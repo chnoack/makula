@@ -251,8 +251,8 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::InsertPages,
         action: "insert-pages",
         group: Group::Pages,
-        description: "Insert the pages of another PDF after the current page (or the selected thumbnails)",
-        keys: &["Insert"],
+        description: "Insert the pages of another PDF: at the beginning, after the current page (or the selected thumbnails), or at the end",
+        keys: &["i", "Insert"],
         footer: None,
     },
     CommandInfo {
@@ -482,7 +482,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::R => Some(RotateAllRight),
         Key::L => Some(RotateAllLeft),
         Key::Delete | Key::KP_Delete => Some(DeletePage),
-        Key::Insert | Key::KP_Insert => Some(InsertPages),
+        Key::i | Key::Insert | Key::KP_Insert => Some(InsertPages),
         Key::x => Some(Redact),
         Key::a => Some(Markup),
         Key::u => Some(Undo),
@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(for_key(Key::Escape, none), Some(Command::ClearSelection));
         assert_eq!(for_key(Key::q, none), Some(Command::Quit));
         assert_eq!(for_key(Key::question, M::SHIFT_MASK), Some(Command::Help));
-        assert_eq!(for_key(Key::i, none), None);
+        assert_eq!(for_key(Key::i, none), Some(Command::InsertPages));
         assert_eq!(for_key(Key::s, none), Some(Command::Save));
         assert_eq!(for_key(Key::m, none), Some(Command::ToggleSidebar));
         assert_eq!(for_key(Key::slash, none), Some(Command::Search));
