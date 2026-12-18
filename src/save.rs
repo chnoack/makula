@@ -27,6 +27,7 @@ use lopdf::{
 
 use crate::highlight::{self, Highlight};
 use crate::markup::{self, Markup};
+use crate::ocr;
 use crate::page::PageRef;
 use crate::redact::{self, Redaction};
 
@@ -54,6 +55,9 @@ pub struct Edits {
     /// Rectangles to mark with a colored border, by page: appended, never
     /// rewriting what is already there.
     pub markups: Vec<(PageRef, Vec<Markup>)>,
+    /// Text recognized on pages, by page: laid over them as invisible text,
+    /// appended like highlights, without the words under redactions.
+    pub ocr: Vec<(PageRef, Vec<ocr::Line>)>,
 }
 
 /// What to do when writing would invalidate digital signatures of the
@@ -128,6 +132,7 @@ impl Edits {
             && self.redactions.is_empty()
             && self.highlights.is_empty()
             && self.markups.is_empty()
+            && self.ocr.is_empty()
             && self.rotations.iter().all(|(_, d)| d % 360 == 0)
     }
 
@@ -531,6 +536,7 @@ fn incremental(bytes: Vec<u8>, previous: Document, edits: &Edits) -> Result<Vec<
     }
     apply_highlights_incrementally(&mut doc, &ids, edits)?;
     apply_markups_incrementally(&mut doc, &ids, edits)?;
+    apply_ocr_incrementally(&mut doc, &ids, edits)?;
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| e.to_string())?;
     Ok(out)
@@ -578,6 +584,36 @@ fn apply_markups_incrementally(
     Ok(())
 }
 
+/// Append `edits.ocr` to `doc` as incremental updates, like highlights.
+fn apply_ocr_incrementally(
+    doc: &mut IncrementalDocument,
+    ids: &PageIds,
+    edits: &Edits,
+) -> Result<(), String> {
+    if edits.ocr.is_empty() {
+        return Ok(());
+    }
+    let geometry = doc.get_prev_documents().clone();
+    for (page, lines) in &edits.ocr {
+        let id = ids.get(*page)?;
+        let size = highlight::page_size(&geometry, id);
+        ocr::layer::apply_incremental(doc, &geometry, id, size, &recognized(edits, *page, lines))?;
+    }
+    Ok(())
+}
+
+/// The `lines` recognized on `page`, without the words under the page's
+/// redactions in `edits`.
+fn recognized(edits: &Edits, page: PageRef, lines: &[ocr::Line]) -> Vec<ocr::Line> {
+    let areas: Vec<[f64; 4]> = edits
+        .redactions
+        .iter()
+        .filter(|(p, _)| *p == page)
+        .flat_map(|(_, redactions)| redactions.iter().map(|r| r.rect))
+        .collect();
+    ocr::layer::without(lines, &areas)
+}
+
 /// Write the whole (decrypted) document anew, optionally encrypted.
 /// `original` is the file `doc` was loaded from, with its password, to
 /// render pages to redact.
@@ -616,6 +652,12 @@ fn rewrite(
         let id = ids.get(*page)?;
         let size = markup::page_size(&doc, id);
         markup::apply_rewrite(&mut doc, id, size, markups)?;
+    }
+    // Recognized text goes on last, after redaction, without what it hid.
+    for (page, lines) in &edits.ocr {
+        let id = ids.get(*page)?;
+        let size = highlight::page_size(&doc, id);
+        ocr::layer::apply_rewrite(&mut doc, id, size, &recognized(edits, *page, lines))?;
     }
     // Rotations add to the page's own: after flattening, which keeps it.
     let (order, rotations) = (ids.order(edits)?, ids.rotations(edits)?);

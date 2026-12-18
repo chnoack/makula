@@ -87,7 +87,7 @@ pub fn export(
 
 /// `page` on white at `scale` pixels per point, as RGB rows: width,
 /// height, pixels.
-fn render(page: &poppler::Page, scale: f64) -> Result<(usize, usize, Vec<u8>), String> {
+pub(crate) fn render(page: &poppler::Page, scale: f64) -> Result<(usize, usize, Vec<u8>), String> {
     let (w, h) = page.size();
     let (width, height) = ((w * scale).round().max(1.0), (h * scale).round().max(1.0));
     if width * height > MAX_PIXELS {
@@ -119,7 +119,7 @@ fn render(page: &poppler::Page, scale: f64) -> Result<(usize, usize, Vec<u8>), S
     Ok((width, height, pixels))
 }
 
-fn png(width: usize, height: usize, pixels: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn png(width: usize, height: usize, pixels: Vec<u8>) -> Result<Vec<u8>, String> {
     let pixbuf = gdk_pixbuf::Pixbuf::from_bytes(
         &glib::Bytes::from_owned(pixels),
         gdk_pixbuf::Colorspace::Rgb,

@@ -40,6 +40,7 @@ pub enum Command {
     SelectDocument,
     Copy,
     Highlight,
+    Ocr,
     ClearSelection,
     Open,
     Save,
@@ -256,6 +257,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: None,
     },
     CommandInfo {
+        command: Command::Ocr,
+        action: "ocr",
+        group: Group::Pages,
+        description: "Recognize text (OCR) on pages without text, with Tesseract",
+        keys: &["o"],
+        footer: None,
+    },
+    CommandInfo {
         command: Command::Redact,
         action: "redact",
         group: Group::Pages,
@@ -348,8 +357,8 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: "open",
         group: Group::Application,
         description: "Open a PDF document",
-        keys: &["o", "Ctrl+O"],
-        footer: Some(("o", "Open")),
+        keys: &["Ctrl+O"],
+        footer: Some(("Ctrl+O", "Open")),
     },
     CommandInfo {
         command: Command::Save,
@@ -498,8 +507,8 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::V => Some(SelectDocument),
         Key::y => Some(Copy),
         Key::h => Some(Highlight),
+        Key::o => Some(Ocr),
         Key::Escape => Some(ClearSelection),
-        Key::o => Some(Open),
         Key::s => Some(Save),
         Key::S => Some(SaveAs),
         Key::question => Some(Help),
@@ -531,6 +540,8 @@ mod tests {
         assert_eq!(for_key(Key::q, none), Some(Command::Quit));
         assert_eq!(for_key(Key::question, M::SHIFT_MASK), Some(Command::Help));
         assert_eq!(for_key(Key::i, none), Some(Command::InsertPages));
+        assert_eq!(for_key(Key::o, none), Some(Command::Ocr));
+        assert_eq!(for_key(Key::o, primary_modifier()), Some(Command::Open));
         assert_eq!(for_key(Key::s, none), Some(Command::Save));
         assert_eq!(for_key(Key::m, none), Some(Command::ToggleSidebar));
         assert_eq!(for_key(Key::slash, none), Some(Command::Search));
@@ -641,6 +652,7 @@ mod tests {
             Command::SelectDocument,
             Command::Copy,
             Command::Highlight,
+            Command::Ocr,
             Command::ClearSelection,
             Command::Open,
             Command::Save,

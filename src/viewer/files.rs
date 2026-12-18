@@ -181,7 +181,8 @@ impl Viewer {
 
         let job_password = password.clone();
         let job = move || save::save(&path, &edits, job_password.as_deref(), signatures);
-        self.write_in_background(name.clone(), job, move |viewer, result| {
+        let busy = format!("Saving “{name}”…");
+        self.write_in_background(busy, job, move |viewer, result| {
             let saved = match result {
                 Ok(saved) => saved,
                 Err(SaveError::Signed) => {
@@ -246,12 +247,13 @@ impl Viewer {
         );
     }
 
-    /// Run `job`, which writes a file, on a worker thread so a large PDF never
-    /// freezes the window; then `done` gets its result on the main thread.
+    /// Run `job`, which writes a file or works through pages, on a worker
+    /// thread so a large PDF never freezes the window; then `done` gets its
+    /// result on the main thread. `busy` is shown if it takes a while.
     /// Meanwhile the document can still be read, but not changed or replaced.
-    fn write_in_background<T: Send + 'static, E: From<String> + Send + 'static>(
+    pub(super) fn write_in_background<T: Send + 'static, E: From<String> + Send + 'static>(
         &self,
-        name: String,
+        busy: String,
         job: impl FnOnce() -> Result<T, E> + Send + 'static,
         done: impl FnOnce(&Self, Result<T, E>) + 'static,
     ) {
@@ -263,10 +265,7 @@ impl Viewer {
             if let Some(viewer) = Self::upgrade(&weak)
                 && viewer.0.saving.get()
             {
-                let toast = adw::Toast::builder()
-                    .title(format!("Saving “{name}”…"))
-                    .timeout(0)
-                    .build();
+                let toast = adw::Toast::builder().title(busy).timeout(0).build();
                 viewer.0.toasts.add_toast(toast.clone());
                 viewer.0.busy_toast.replace(Some(toast));
             }
@@ -649,7 +648,8 @@ impl Viewer {
                 &target,
             )
         };
-        self.write_in_background(name.clone(), job, move |viewer, result| match result {
+        let busy = format!("Saving “{name}”…");
+        self.write_in_background(busy, job, move |viewer, result| match result {
             Ok(_) if count == 1 => viewer.toast(&format!("Saved the page as “{name}”")),
             Ok(files) => viewer.toast(&format!(
                 "Saved {count} pages as “{name}” to “{}”",
@@ -730,7 +730,8 @@ impl Viewer {
                 signatures,
             )
         };
-        self.write_in_background(name.clone(), job, move |viewer, result| {
+        let busy = format!("Saving “{name}”…");
+        self.write_in_background(busy, job, move |viewer, result| {
             let saved = match result {
                 Ok(saved) => saved,
                 Err(SaveError::Signed) => {

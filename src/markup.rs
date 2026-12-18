@@ -80,10 +80,10 @@ pub const FILL_ALPHA: f64 = 0.12;
 /// What a page already has that adding a markup must not collide with or
 /// lose: the names already taken in its `/ExtGState` and `/Font` resources,
 /// and its current `/Contents`, flattened to the list to append to.
-struct Existing {
+pub(crate) struct Existing {
     gs_names: BTreeSet<Vec<u8>>,
-    font_names: BTreeSet<Vec<u8>>,
-    contents: Vec<Object>,
+    pub(crate) font_names: BTreeSet<Vec<u8>>,
+    pub(crate) contents: Vec<Object>,
 }
 
 /// The names already in the page's `/Resources/<key>` dictionary (e.g.
@@ -100,7 +100,7 @@ fn resource_names(doc: &Document, page: ObjectId, key: &[u8]) -> BTreeSet<Vec<u8
 }
 
 impl Existing {
-    fn of(doc: &Document, page: ObjectId) -> Self {
+    pub(crate) fn of(doc: &Document, page: ObjectId) -> Self {
         let gs_names = resource_names(doc, page, b"ExtGState");
         let font_names = resource_names(doc, page, b"Font");
         let contents = match doc
@@ -125,7 +125,7 @@ impl Existing {
 }
 
 /// `base`, or with "_2", "_3", … appended until it is not in `taken`.
-fn unique_name(base: &str, taken: &BTreeSet<Vec<u8>>) -> String {
+pub(crate) fn unique_name(base: &str, taken: &BTreeSet<Vec<u8>>) -> String {
     if !taken.contains(base.as_bytes()) {
         return base.to_owned();
     }
@@ -366,7 +366,7 @@ fn markup_font() -> Dictionary {
 /// Add a font resource to a page incrementally: `IncrementalDocument` has
 /// `add_graphics_state` for `/ExtGState` and `add_xobject` for `/XObject`,
 /// but nothing for `/Font`, so this mirrors them.
-fn add_font_incremental(
+pub(crate) fn add_font_incremental(
     doc: &mut IncrementalDocument,
     page_id: ObjectId,
     name: &str,
@@ -444,7 +444,7 @@ pub fn apply_incremental(
 /// one (or one copied from `fallback`, for a page without its own
 /// `/Resources`) if it has none, promoting an inline one to indirect
 /// otherwise. Returns its object id.
-fn own_dict(
+pub(crate) fn own_dict(
     doc: &mut Document,
     container: ObjectId,
     key: &str,

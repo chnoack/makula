@@ -27,6 +27,7 @@ mod find;
 mod highlight;
 mod markup;
 mod navigation;
+mod ocr;
 mod redact;
 mod tool;
 
@@ -436,6 +437,7 @@ impl Viewer {
             Command::SearchPrev => self.search_step(false),
             Command::Copy => self.copy(),
             Command::Highlight => self.highlight_selection(),
+            Command::Ocr => self.recognize_text(),
             Command::Open => self.choose_file(),
             Command::Save => self.save(|_, _| {}),
             Command::SaveAs => self.save_as(),
@@ -621,6 +623,7 @@ impl Viewer {
                     && !self.0.saving.get()
             }
             Command::Undo => doc.can_undo() && !self.0.saving.get(),
+            Command::Ocr => !self.0.saving.get(),
             Command::ZoomIn => scale < layout::MAX_SCALE,
             Command::ZoomOut => scale > layout::MIN_SCALE,
             Command::ZoomFit => state.zoom != Zoom::Fit,

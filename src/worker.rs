@@ -88,6 +88,12 @@ enum Job {
         password: Option<String>,
     },
     Render(RenderRequest, mpsc::Sender<Option<Bitmap>>),
+    /// Search the pages in `pages` in `bytes` instead: their recognized
+    /// text, not yet saved. `None` to search them as they are again.
+    Twin {
+        bytes: Option<Arc<[u8]>>,
+        pages: Vec<(PageRef, i32)>,
+    },
     Find {
         page: PageRef,
         query: String,
@@ -118,6 +124,8 @@ impl Worker {
                     poppler::Document::from_file(uri, password).ok()
                 };
                 let mut files = vec![open(&uri, password.as_deref())];
+                // Recognized text to search instead, and its pages.
+                let mut twin: Option<(poppler::Document, Vec<(PageRef, i32)>)> = None;
                 let page = |files: &[Option<poppler::Document>], page: PageRef| {
                     files.get(page.file)?.as_ref()?.page(page.index)
                 };
@@ -130,6 +138,13 @@ impl Worker {
                                 poppler::Document::from_bytes(&bytes, password.as_deref()).ok();
                             files.push(document);
                         }
+                        Job::Twin { bytes, pages } => {
+                            twin = bytes.and_then(|bytes| {
+                                let bytes = glib::Bytes::from(&bytes[..]);
+                                let document = poppler::Document::from_bytes(&bytes, None).ok()?;
+                                Some((document, pages))
+                            });
+                        }
                         Job::Render(request, reply) => {
                             let bitmap =
                                 page(&files, request.page).and_then(|p| render(&p, request));
@@ -140,7 +155,12 @@ impl Worker {
                             query,
                             reply,
                         } => {
-                            let matches = page(&files, target)
+                            let in_twin = twin.as_ref().and_then(|(document, pages)| {
+                                let (_, index) = pages.iter().find(|(p, _)| *p == target)?;
+                                document.page(*index)
+                            });
+                            let matches = in_twin
+                                .or_else(|| page(&files, target))
                                 .map(|p| search::find_on_page(&p, &query))
                                 .unwrap_or_default();
                             let _ = reply.send(matches);
@@ -155,6 +175,13 @@ impl Worker {
     /// in `PageRef`s.
     pub fn open(&self, bytes: Arc<[u8]>, password: Option<String>) {
         let _ = self.jobs.send(Job::Open { bytes, password });
+    }
+
+    /// Search `pages` (each with its index in `bytes`) in the PDF `bytes`
+    /// instead of their files: their recognized text, not yet saved. `None`
+    /// to search them in their files again.
+    pub fn twin(&self, bytes: Option<Arc<[u8]>>, pages: Vec<(PageRef, i32)>) {
+        let _ = self.jobs.send(Job::Twin { bytes, pages });
     }
 
     /// Render `request` in the background; `None` once ready if the page or

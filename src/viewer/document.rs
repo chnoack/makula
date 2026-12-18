@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::highlight::Highlight;
 use crate::markup::Markup;
+use crate::ocr;
 use crate::page::PageRef;
 use crate::redact::Redaction;
 use crate::rotation::Rotation;
@@ -42,6 +43,12 @@ pub(super) struct OpenDocument {
     pub(super) highlights: Vec<(PageRef, Highlight)>,
     /// Rectangles marked with a colored border, permanently, on saving.
     pub(super) markups: Vec<(PageRef, Markup)>,
+    /// Text recognized on pages, laid over them on saving.
+    ocr: Vec<(PageRef, Vec<ocr::Line>)>,
+    /// That text as it will be saved, on blank pages of its own, with the
+    /// index of each page's: what is selected and searched on those pages
+    /// until then.
+    twin: Option<(poppler::Document, Vec<(PageRef, i32)>)>,
     /// What undo takes back, the last change last.
     history: Vec<Change>,
     /// The password the document was opened with (encrypted PDFs only),
@@ -64,6 +71,8 @@ enum Change {
     Highlight,
     /// The last of `markups` added.
     Markup,
+    /// The last this many of `ocr` added: one recognition.
+    Ocr(usize),
 }
 
 /// A file pages were inserted from.
@@ -162,6 +171,8 @@ impl OpenDocument {
             redactions: Vec::new(),
             highlights: Vec::new(),
             markups: Vec::new(),
+            ocr: Vec::new(),
+            twin: None,
             history: Vec::new(),
             password: password.map(str::to_owned),
         })
@@ -185,9 +196,57 @@ impl OpenDocument {
         }
     }
 
-    /// The poppler page `page` names.
+    /// The poppler page `page` names, for its size and text: for a page
+    /// with text recognized, not yet saved, the page of its text twin, the
+    /// same size, with that text.
     pub(super) fn poppler_page(&self, page: PageRef) -> Option<poppler::Page> {
+        if let Some((twin, pages)) = &self.twin
+            && let Some((_, index)) = pages.iter().find(|(p, _)| *p == page)
+        {
+            return twin.page(*index);
+        }
         self.file(page.file)?.page(page.index)
+    }
+
+    /// Rebuild the text twin from the text recognized, without the words
+    /// under redactions, and hand it to the workers for search.
+    fn refresh_twin(&mut self) {
+        let mut pages: Vec<((f64, f64), Vec<ocr::Line>)> = Vec::new();
+        let mut index = Vec::new();
+        for (page, lines) in &self.ocr {
+            let Some(size) = self
+                .file(page.file)
+                .and_then(|f| f.page(page.index))
+                .map(|p| p.size())
+            else {
+                continue;
+            };
+            let areas: Vec<[f64; 4]> = self.redactions_on(*page).map(|r| r.rect).collect();
+            index.push((*page, pages.len() as i32));
+            pages.push((size, ocr::layer::without(lines, &areas)));
+        }
+        let built = if pages.is_empty() {
+            None
+        } else {
+            let pages: Vec<((f64, f64), &[ocr::Line])> = pages
+                .iter()
+                .map(|(size, lines)| (*size, &lines[..]))
+                .collect();
+            ocr::layer::text_only(&pages).ok().map(Arc::<[u8]>::from)
+        };
+        self.twin = built.as_ref().and_then(|bytes| {
+            let document =
+                poppler::Document::from_bytes(&gtk::glib::Bytes::from(&bytes[..]), None).ok()?;
+            Some((document, index.clone()))
+        });
+        let (bytes, index) = match self.twin {
+            Some(_) => (built, index),
+            None => (None, Vec::new()),
+        };
+        self.view.twin(bytes.clone(), index.clone());
+        self.background.twin(bytes, index);
+        // The page on screen, with its text as it is now.
+        self.show(self.current);
     }
 
     /// Make `page` the current page. `false` if it does not exist.
@@ -261,6 +320,9 @@ impl OpenDocument {
     pub(super) fn redact(&mut self, redaction: Redaction) {
         self.redactions.push((self.current, redaction));
         self.history.push(Change::Redaction);
+        if self.is_recognized(self.current) {
+            self.refresh_twin();
+        }
     }
 
     /// The areas to redact on `page`.
@@ -293,6 +355,24 @@ impl OpenDocument {
         self.markups.push((page, markup));
         self.history.push(Change::Markup);
         self.markups.len() - 1
+    }
+
+    /// Lay the text recognized on pages over them when saving: one change
+    /// to undo. Pages where nothing was found are left out.
+    pub(super) fn recognized(&mut self, pages: Vec<(PageRef, Vec<ocr::Line>)>) {
+        let before = self.ocr.len();
+        self.ocr
+            .extend(pages.into_iter().filter(|(_, lines)| !lines.is_empty()));
+        let added = self.ocr.len() - before;
+        if added > 0 {
+            self.history.push(Change::Ocr(added));
+            self.refresh_twin();
+        }
+    }
+
+    /// Whether text was recognized on `page`, not yet saved.
+    pub(super) fn is_recognized(&self, page: PageRef) -> bool {
+        self.ocr.iter().any(|(p, _)| *p == page)
     }
 
     /// The markups on `page`.
@@ -366,16 +446,26 @@ impl OpenDocument {
     /// Undo the last deletion, move, insertion, redaction, highlight or
     /// markup, and show the page it was about.
     pub(super) fn undo(&mut self) -> bool {
-        let page = match self.history.pop() {
+        let change = self.history.pop();
+        let page = match change {
             Some(Change::Pages) => self.pages.undo(),
             Some(Change::Redaction) => self.redactions.pop().map(|(page, _)| page),
             Some(Change::Highlight) => self.highlights.pop().map(|(page, _)| page),
             Some(Change::Markup) => self.markups.pop().map(|(page, _)| page),
+            Some(Change::Ocr(count)) => {
+                let first = self.ocr.len().saturating_sub(count);
+                self.ocr.drain(first..).next().map(|(page, _)| page)
+            }
             None => None,
         };
         let Some(page) = page else {
             return false;
         };
+        if matches!(change, Some(Change::Ocr(_)))
+            || (change == Some(Change::Redaction) && self.is_recognized(page))
+        {
+            self.refresh_twin();
+        }
         self.show(page);
         true
     }
@@ -420,6 +510,12 @@ impl OpenDocument {
             redactions,
             highlights,
             markups,
+            ocr: self
+                .pages
+                .as_slice()
+                .iter()
+                .filter_map(|&page| self.ocr.iter().find(|(p, _)| *p == page).cloned())
+                .collect(),
         }
     }
 
@@ -1131,5 +1227,89 @@ mod insert_tests {
         assert!(!doc.can_undo());
 
         let _ = std::fs::remove_file(own);
+    }
+
+    #[test]
+    fn recognized_text_is_one_change_to_undo() {
+        let path = pdf("ocr-undo", &["one", "two", "three"]);
+        let mut doc = OpenDocument::load(&gio::File::for_path(&path), None)
+            .ok()
+            .unwrap();
+        use crate::highlight::Highlight;
+        use crate::ocr;
+        let line = |text: &str| ocr::Line {
+            rect: [10.0, 10.0, 60.0, 20.0],
+            words: vec![ocr::Word {
+                text: text.to_owned(),
+                rect: [10.0, 10.0, 60.0, 20.0],
+            }],
+        };
+        doc.highlight(
+            PageRef::own(0),
+            Highlight {
+                rects: vec![[0.0, 0.0, 5.0, 5.0]],
+                color: [1.0; 3],
+            },
+        );
+        // Three pages recognized, one of them without text found.
+        doc.recognized(vec![
+            (PageRef::own(0), vec![line("eins")]),
+            (PageRef::own(1), Vec::new()),
+            (PageRef::own(2), vec![line("drei")]),
+        ]);
+        assert!(doc.is_recognized(PageRef::own(0)) && doc.is_recognized(PageRef::own(2)));
+        // Selectable and searchable at once, before saving.
+        assert!(
+            doc.page.text().unwrap().contains("eins"),
+            "{:?}",
+            doc.page.text()
+        );
+        let search = |doc: &OpenDocument, page: PageRef, query: &str| loop {
+            if let crate::worker::Poll::Ready(found) = doc
+                .background
+                .find(page, query)
+                .poll(std::time::Duration::from_secs(5))
+            {
+                break found.len();
+            }
+        };
+        assert_eq!(search(&doc, PageRef::own(2), "drei"), 1);
+        assert_eq!(
+            search(&doc, PageRef::own(1), "two"),
+            1,
+            "other pages as they are"
+        );
+        // Redacted, not selectable any more.
+        doc.redact(crate::redact::Redaction {
+            rect: [0.0, 0.0, 100.0, 50.0],
+            fill: [1.0; 3],
+        });
+        assert!(
+            !doc.page
+                .text()
+                .map(|t| t.to_string())
+                .unwrap_or_default()
+                .contains("eins")
+        );
+        assert!(doc.undo());
+        assert!(doc.page.text().unwrap().contains("eins"));
+        assert!(
+            !doc.is_recognized(PageRef::own(1)),
+            "nothing found, nothing kept"
+        );
+        let edits = doc.edits();
+        assert_eq!(edits.ocr.len(), 2);
+        assert_eq!(edits.ocr[1].0, PageRef::own(2));
+        // Deleted pages need none.
+        assert!(doc.delete(&[2]));
+        assert_eq!(doc.edits().ocr.len(), 1);
+        assert!(doc.undo(), "the deletion");
+        // One undo takes back the whole recognition, not the highlight.
+        assert!(doc.undo());
+        assert!(doc.edits().ocr.is_empty());
+        doc.show(PageRef::own(0));
+        assert_eq!(doc.page.text().unwrap().trim(), "one");
+        assert_eq!(search(&doc, PageRef::own(2), "drei"), 0);
+        assert_eq!(doc.edits().highlights.len(), 1);
     }
 }

@@ -82,7 +82,8 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `V`                       | Select the text of the whole document (also `Ctrl+A`)        |
 | `y`                       | Copy the selection (also `Ctrl+C`)                           |
 | `Esc`                     | Close the search field, then the thumbnails; then clear the selection and search highlights |
-| `o`                       | Open a document (also `Ctrl+O`)                              |
+| `Ctrl+O`                  | Open a document                                              |
+| `o`                       | Recognize text (OCR) on pages without text, with Tesseract   |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
 | `S`                       | Save As: new name / folder, optional password, or pages as PNG / JPEG XL images (also `Ctrl+Shift+S`) |
 | `?`                       | Help: about, document, navigation & shortcuts, mouse         |
@@ -112,7 +113,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 makula document.pdf            # one window per file: makula a.pdf b.pdf
 ```
 
-Files can also be opened with `o` or by dropping them on the window. Makula
+Files can also be opened with `Ctrl+O` or by dropping them on the window. Makula
 runs as a single instance: launching it again while it is running opens the
 file in a new window of the running instance.
 

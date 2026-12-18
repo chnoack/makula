@@ -16,6 +16,7 @@ mod highlight;
 mod jxl;
 mod layout;
 mod markup;
+mod ocr;
 mod page;
 mod redact;
 mod render;

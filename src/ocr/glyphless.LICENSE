@@ -1,0 +1,7 @@
+glyphless.ttf is Tesseract's "GlyphLessFont" (tessdata/pdf.ttf), a font
+whose glyphs draw nothing, made for invisible OCR text layers.
+
+Copyright Google Inc. and the Tesseract authors.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+Source: https://github.com/tesseract-ocr/tesseract (tessdata/pdf.ttf)
