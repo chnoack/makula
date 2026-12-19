@@ -55,7 +55,9 @@ Built with GTK 4, libadwaita and Poppler.
   clickable, so these commands also work with the mouse. The right side shows
   what is selected
 - **Right-click menu** with copy, selection, zoom, rotation and save
-- **Text recognition (OCR)** (`o`) with [Tesseract](https://github.com/tesseract-ocr/tesseract),
+- **Images** (PNG, JPEG, JPEG XL, TIFF, HEIC) open as documents of one
+  page, and can be inserted as pages: see [Opening files](#opening-files)
+- **Text recognition (OCR)** (`t`) with [Tesseract](https://github.com/tesseract-ocr/tesseract),
   for scans: see [Recognizing text](#recognizing-text)
 - **Help** (`?`): about the app, the open document, all shortcuts and mouse gestures in one dialog
 
@@ -84,8 +86,8 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `V`                       | Select the text of the whole document (also `Ctrl+A`)        |
 | `y`                       | Copy the selection (also `Ctrl+C`)                           |
 | `Esc`                     | Close the search field, then the thumbnails; then clear the selection and search highlights |
-| `Ctrl+O`                  | Open a document                                              |
-| `o`                       | Recognize text (OCR) with Tesseract                          |
+| `o`                       | Open a document or an image (also `Ctrl+O`)                  |
+| `t`                       | Recognize text (OCR) with Tesseract                          |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
 | `S`                       | Save As: new name / folder, optional password, or pages as PNG / JPEG XL images (also `Ctrl+Shift+S`) |
 | `?`                       | Help: about, document, navigation & shortcuts, mouse         |
@@ -115,9 +117,21 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 makula document.pdf            # one window per file: makula a.pdf b.pdf
 ```
 
-Files can also be opened with `Ctrl+O` or by dropping them on the window. Makula
+Files can also be opened with `o` or by dropping them on the window. Makula
 runs as a single instance: launching it again while it is running opens the
 file in a new window of the running instance.
+
+**Images** open too: PNG, JPEG, JPEG XL, TIFF and HEIC (and whatever else
+the installed gdk-pixbuf reads; JPEG XL and HEIC need its loaders, as from
+glycin). An image becomes a PDF of one page showing it, so zoom, text
+recognition, redaction and markups work on it like on any PDF; the page is
+as large as the image's resolution says (a 300 dpi scan of an A4 page is an
+A4 page), or a pixel a point, at most A4, if it says none. A JPEG goes into
+the PDF unchanged, turned as the camera noted; photos stored lossily (HEIC,
+JPEG XL) go in as JPEGs of quality 90, other images losslessly. The image
+itself is never written over: saving (`s`) asks where to save the PDF, next
+to the image by default. Inserting pages (`i`) takes images too, each as a
+page of its own.
 
 ## Saving
 
@@ -159,7 +173,7 @@ were deleted); otherwise the PDF is written anew (decrypted, or encrypted with t
 
 ## Recognizing text
 
-`o` recognizes the text of scanned pages with Tesseract, so it can be
+`t` recognizes the text of scanned pages with Tesseract, so it can be
 searched, selected and copied. Makula runs the installed `tesseract`
 program; only this needs it:
 
@@ -318,6 +332,7 @@ src/
 ├── selection.rs  selection model and text extraction (Poppler)
 ├── search.rs     text search and match navigation
 ├── save.rs       writing PDFs: incremental updates, rewrites, Save As, encryption (lopdf)
+├── image.rs      images as PDFs of one page, to open and insert them
 ├── ocr/          text recognition: running Tesseract, the invisible text layer
 │                 (glyphless.ttf: Tesseract's glyphless font, Apache-2.0)
 ├── footer.rs     ratatui-style shortcut footer

@@ -1,4 +1,4 @@
-//! Recognizing text (`o`): choosing pages and languages, running Tesseract
+//! Recognizing text (`t`): choosing pages and languages, running Tesseract
 //! in the background with its progress, and keeping what it found as an
 //! unsaved change. The work itself is in `crate::ocr`.
 

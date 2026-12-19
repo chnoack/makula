@@ -261,7 +261,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: "ocr",
         group: Group::Pages,
         description: "Recognize text (OCR) with Tesseract",
-        keys: &["o"],
+        keys: &["t"],
         footer: None,
     },
     CommandInfo {
@@ -356,9 +356,9 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::Open,
         action: "open",
         group: Group::Application,
-        description: "Open a PDF document",
-        keys: &["Ctrl+O"],
-        footer: Some(("Ctrl+O", "Open")),
+        description: "Open a PDF document or an image",
+        keys: &["o", "Ctrl+O"],
+        footer: Some(("o", "Open")),
     },
     CommandInfo {
         command: Command::Save,
@@ -507,7 +507,8 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::V => Some(SelectDocument),
         Key::y => Some(Copy),
         Key::h => Some(Highlight),
-        Key::o => Some(Ocr),
+        Key::o => Some(Open),
+        Key::t => Some(Ocr),
         Key::Escape => Some(ClearSelection),
         Key::s => Some(Save),
         Key::S => Some(SaveAs),
@@ -540,7 +541,8 @@ mod tests {
         assert_eq!(for_key(Key::q, none), Some(Command::Quit));
         assert_eq!(for_key(Key::question, M::SHIFT_MASK), Some(Command::Help));
         assert_eq!(for_key(Key::i, none), Some(Command::InsertPages));
-        assert_eq!(for_key(Key::o, none), Some(Command::Ocr));
+        assert_eq!(for_key(Key::o, none), Some(Command::Open));
+        assert_eq!(for_key(Key::t, none), Some(Command::Ocr));
         assert_eq!(for_key(Key::o, primary_modifier()), Some(Command::Open));
         assert_eq!(for_key(Key::s, none), Some(Command::Save));
         assert_eq!(for_key(Key::m, none), Some(Command::ToggleSidebar));

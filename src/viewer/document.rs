@@ -22,7 +22,10 @@ use crate::worker::Worker;
 /// An open PDF and everything about it that has not been saved yet: its
 /// imports, page order, rotations, redactions and undo history.
 pub(super) struct OpenDocument {
+    /// The PDF shown: for an image, the PDF made of it (see `image`).
     pub(super) file: gio::File,
+    /// The image this document was made of, if it was one.
+    pub(super) image: Option<Converted>,
     pub(super) document: poppler::Document,
     /// Files whose pages were imported into the document: file 1, 2, … in
     /// `PageRef`s.
@@ -146,7 +149,71 @@ fn checked(
     Ok(document)
 }
 
+/// An image opened as a document: the image, and the PDF of it shown,
+/// a temporary file removed with the document.
+pub(super) struct Converted {
+    pub(super) image: gio::File,
+    pdf: std::path::PathBuf,
+}
+
+impl Drop for Converted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.pdf);
+    }
+}
+
+/// Whether `file` is an image, by its first bytes and its name.
+pub(super) fn is_image_file(file: &gio::File) -> bool {
+    use std::io::Read;
+    let Some(path) = file.path() else {
+        return false;
+    };
+    let mut start = Vec::with_capacity(4096);
+    let read = std::fs::File::open(&path).and_then(|f| f.take(4096).read_to_end(&mut start));
+    read.is_ok() && crate::image::is_image(&display_name(file), &start)
+}
+
+/// A new, empty, private file for a PDF made of an image.
+fn temporary_pdf() -> Result<(std::path::PathBuf, std::fs::File), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = glib::user_runtime_dir().join("makula");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("image-{}-{n}.pdf", std::process::id()));
+        match std::fs::File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
 impl OpenDocument {
+    /// Open the image `file` as a document: a PDF of one page showing it.
+    pub(super) fn load_image(file: &gio::File) -> Result<Self, String> {
+        use std::io::Write;
+        let name = display_name(file);
+        let bytes = read_pdf(file)?;
+        let pdf = crate::image::to_pdf(&name, &bytes).map_err(|e| format!("“{name}”: {e}"))?;
+        let (path, mut out) = temporary_pdf()?;
+        let converted = Converted {
+            image: file.clone(),
+            pdf: path.clone(),
+        };
+        out.write_all(&pdf).map_err(|e| e.to_string())?;
+        drop(out);
+        let mut doc = match Self::load(&gio::File::for_path(&path), None) {
+            Ok(doc) => doc,
+            Err(LoadError::Failed(message)) => return Err(message),
+            Err(LoadError::Encrypted { .. }) => return Err(format!("Could not open “{name}”")),
+        };
+        doc.name = name;
+        doc.image = Some(converted);
+        Ok(doc)
+    }
+
     /// Open `file` with poppler and spawn its rendering workers. `password`
     /// is only needed for an already-known-encrypted file; callers get
     /// `LoadError::Encrypted` back and retry with a password otherwise.
@@ -163,6 +230,7 @@ impl OpenDocument {
             view: Worker::spawn(uri.clone(), owned_password.clone()),
             background: Worker::spawn(uri, owned_password),
             file: file.clone(),
+            image: None,
             document,
             imports: Vec::new(),
             name,
@@ -554,7 +622,9 @@ impl OpenDocument {
     /// Reads the file anew (cheaply: `lopdf`'s metadata-only loader) since
     /// encryption is not something poppler reports once a file is open.
     pub(super) fn info(&self) -> crate::dialogs::DocumentInfo {
-        let path = self.file.path();
+        // An image's own file, not the PDF made of it.
+        let file = self.image.as_ref().map_or(&self.file, |c| &c.image);
+        let path = file.path();
         let size = path
             .as_deref()
             .and_then(|p| std::fs::metadata(p).ok())
@@ -569,7 +639,7 @@ impl OpenDocument {
         let display_path = path
             .as_deref()
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| self.file.uri().to_string());
+            .unwrap_or_else(|| file.uri().to_string());
         crate::dialogs::DocumentInfo {
             path: display_path,
             size,
@@ -904,6 +974,45 @@ pub(super) mod insert_tests {
         }
         surface.finish();
         path
+    }
+
+    #[test]
+    fn images_open_as_a_page_of_their_own() {
+        use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
+        let image =
+            std::env::temp_dir().join(format!("makula-test-{}-scan.png", std::process::id()));
+        let pixbuf = Pixbuf::new(Colorspace::Rgb, false, 8, 300, 200).unwrap();
+        pixbuf.fill(0x2040_80FF);
+        pixbuf.savev(&image, "png", &[]).unwrap();
+        let file = gio::File::for_path(&image);
+        assert!(super::is_image_file(&file));
+        assert!(!super::is_image_file(&gio::File::for_path(pdf(
+            "not-an-image",
+            &["text"]
+        ))));
+
+        let doc = OpenDocument::load_image(&file).unwrap();
+        doc.settle();
+        assert_eq!(doc.name, image.file_name().unwrap().to_string_lossy());
+        assert_eq!(doc.n_pages(), 1);
+        assert!(!doc.is_edited(), "nothing to save yet");
+        // Its own file, not the PDF made of it, is what is shown about it.
+        assert_eq!(doc.info().path, image.display().to_string());
+        let shown = gio::prelude::FileExt::path(&doc.file).unwrap();
+        assert_ne!(shown, image);
+        assert!(shown.exists());
+        // The image is untouched, the PDF made of it gone with the document.
+        let before = std::fs::read(&image).unwrap();
+        drop(doc);
+        assert!(!shown.exists());
+        assert_eq!(std::fs::read(&image).unwrap(), before);
+
+        let broken = image.with_extension("broken.png");
+        std::fs::write(&broken, b"\x89PNG\r\n\x1a\n not really").unwrap();
+        let message = OpenDocument::load_image(&gio::File::for_path(&broken))
+            .err()
+            .unwrap();
+        assert!(message.contains("broken.png"), "{message}");
     }
 
     #[test]

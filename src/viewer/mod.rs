@@ -720,7 +720,7 @@ fn empty_page() -> adw::StatusPage {
     adw::StatusPage::builder()
         .icon_name("x-office-document-symbolic")
         .title("No Document")
-        .description("Press <b>o</b> to open a PDF, or drop one here.")
+        .description("Press <b>o</b> to open a PDF or an image, or drop one here.")
         .child(&open_cta)
         .build()
 }

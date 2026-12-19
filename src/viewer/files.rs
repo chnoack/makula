@@ -18,7 +18,9 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::Viewer;
-use super::document::{LoadError, OpenDocument, display_name, load_pdf_bytes, read_pdf};
+use super::document::{
+    LoadError, OpenDocument, display_name, is_image_file, load_pdf_bytes, read_pdf,
+};
 use crate::export::{self, Format};
 use crate::layout::Zoom;
 use crate::page::PageRef;
@@ -81,6 +83,13 @@ impl Viewer {
             self.toast("Please wait until saving is done");
             return;
         }
+        if is_image_file(file) {
+            match OpenDocument::load_image(file) {
+                Ok(doc) => self.show_opened(doc),
+                Err(message) => self.toast(&message),
+            }
+            return;
+        }
         self.open_with_password(file, None);
     }
 
@@ -89,16 +98,7 @@ impl Viewer {
     /// recurse with it; any other failure is reported with a toast.
     fn open_with_password(&self, file: &gio::File, password: Option<&str>) {
         match OpenDocument::load(file, password) {
-            Ok(doc) => {
-                {
-                    let mut state = self.0.state.borrow_mut();
-                    state.zoom = Zoom::Fit;
-                    state.pan = (0.0, 0.0);
-                }
-                self.set_document(doc);
-                self.0.stack.set_visible_child_name("document");
-                self.0.canvas.grab_focus();
-            }
+            Ok(doc) => self.show_opened(doc),
             Err(LoadError::Encrypted { name }) => {
                 let file = file.clone();
                 self.ask_password(&name, password.is_some(), move |viewer, password| {
@@ -107,6 +107,18 @@ impl Viewer {
             }
             Err(LoadError::Failed(message)) => self.toast(&message),
         }
+    }
+
+    /// Show `doc`, just opened, fitted to the window.
+    fn show_opened(&self, doc: OpenDocument) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            state.zoom = Zoom::Fit;
+            state.pan = (0.0, 0.0);
+        }
+        self.set_document(doc);
+        self.0.stack.set_visible_child_name("document");
+        self.0.canvas.grab_focus();
     }
 
     /// Ask for the password of the encrypted PDF `name`, then call `then`
@@ -158,6 +170,11 @@ impl Viewer {
     /// write is refused because it would invalidate a signature, asks for
     /// confirmation and retries with `Signatures::Invalidate`.
     fn save_with(&self, signatures: Signatures, then: impl FnOnce(&Self, bool) + 'static) {
+        // An image is never written over: it is saved as a PDF beside it.
+        if self.is_image() {
+            self.save_as();
+            return then(self, false);
+        }
         let (file, name, edits, password) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
@@ -339,7 +356,7 @@ impl Viewer {
 
     /// Ask for a name, folder and optional password, then save there.
     pub(super) fn save_as(&self) {
-        let (file, name, password, position, n_pages) = {
+        let (file, name, password, position, n_pages, image) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
                 return;
@@ -351,11 +368,20 @@ impl Viewer {
                 doc.password.clone(),
                 position,
                 n_pages,
+                doc.image.as_ref().and_then(|c| c.image.path()),
             )
         };
         let Some(source) = file.path() else {
             self.toast("Only local files can be saved");
             return;
+        };
+        // An image: as a PDF of the same name, beside it.
+        let (source, name) = match image {
+            Some(path) => {
+                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+                (path, format!("{}.pdf", stem.unwrap_or(name)))
+            }
+            None => (source, name),
         };
         let folder = Rc::new(RefCell::new(
             source.parent().map(Path::to_owned).unwrap_or_default(),
@@ -840,7 +866,13 @@ impl Viewer {
     }
 
     pub(super) fn choose_file(&self) {
-        self.choose_pdf("Open PDF", |viewer, file| viewer.open(&file));
+        self.choose_pdf("Open", |viewer, file| viewer.open(&file));
+    }
+
+    /// Whether the document shown was made of an image.
+    fn is_image(&self) -> bool {
+        let state = self.0.state.borrow();
+        state.doc.as_ref().is_some_and(|doc| doc.image.is_some())
     }
 
     /// Ask for a PDF whose pages to insert after the chosen pages.
@@ -854,8 +886,18 @@ impl Viewer {
     /// password if it needs one. The file is read once: saving copies the
     /// pages as they were shown, whatever happens to the file meanwhile.
     fn insert_file(&self, file: &gio::File) {
-        match read_pdf(file) {
-            Ok(bytes) => self.insert_bytes(display_name(file), bytes, None),
+        let name = display_name(file);
+        let read = read_pdf(file).and_then(|bytes| {
+            if !is_image_file(file) {
+                return Ok(bytes);
+            }
+            // An image: a page of its own.
+            crate::image::to_pdf(&name, &bytes)
+                .map(Arc::from)
+                .map_err(|e| format!("“{name}”: {e}"))
+        });
+        match read {
+            Ok(bytes) => self.insert_bytes(name, bytes, None),
             Err(message) => self.toast(&message),
         }
     }
@@ -882,12 +924,18 @@ impl Viewer {
         }
     }
 
-    /// Ask for a PDF file, then call `then` with it.
+    /// Ask for a PDF file or an image, then call `then` with it.
     fn choose_pdf(&self, title: &str, then: impl FnOnce(&Self, gio::File) + 'static) {
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("PDF Documents"));
+        filter.set_name(Some("PDF Documents and Images"));
         filter.add_mime_type("application/pdf");
         filter.add_suffix("pdf");
+        for mime in crate::image::MIME_TYPES {
+            filter.add_mime_type(mime);
+        }
+        for suffix in ["png", "jpg", "jpeg", "jxl", "tif", "tiff", "heic", "heif"] {
+            filter.add_suffix(suffix);
+        }
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
 

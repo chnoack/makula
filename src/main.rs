@@ -13,6 +13,7 @@ mod dialogs;
 mod export;
 mod footer;
 mod highlight;
+mod image;
 mod jxl;
 mod layout;
 mod markup;
