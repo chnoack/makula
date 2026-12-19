@@ -52,6 +52,11 @@ Built with GTK 4, libadwaita and Poppler.
 - **ratatui-style footer** listing the main shortcuts. Every entry is
   clickable, so these commands also work with the mouse. The right side shows
   what is selected
+- **Links**: a click on a link turns to the page it points to, scrolled to
+  the spot when zoomed in, and back again afterwards; web and mail links
+  open in the browser or mail program. The tooltip shows where a link leads
+  before following it, and links that would start programs, open local
+  files or other documents are not followed
 - **Right-click menu** with copy, selection, zoom, rotation and save
 - **Images** (PNG, JPEG, JPEG XL, TIFF, HEIC) open as documents of one
   page, and can be inserted as pages: see [Opening files](#opening-files)
@@ -70,6 +75,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `↑` `↓`, `j` `k`          | Scroll a zoomed page, turning the page at its ends; turn pages when the page fits; move between pages while the thumbnails are shown |
 | `←` `→`                   | Scroll a zoomed page sideways; turn pages when the page fits |
 | `Home` / `End`, `g` / `G` | First / last page                                            |
+| `b`, `Alt+←`              | Back to where a link was followed from                       |
 | `m`                       | Show / hide the page thumbnails                              |
 | `/`                       | Search; `Enter` / `Shift+Enter` for next / previous match    |
 | `n` / `N`                 | Next / previous search match                                 |
@@ -98,6 +104,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | Drag on the page         | Select text                                              |
 | Double / triple click    | Select a word / a line                                   |
 | Click on the page        | Clear the selection                                      |
+| Click a link             | Follow it: to a page of the document, or open a web or mail address; its tooltip shows where it leads |
 | Scroll                   | Turn pages; pan when zoomed in (a wheel turns the page at the edge) |
 | Shift + wheel            | Pan sideways when zoomed in                              |
 | Ctrl (Cmd) + scroll, pinch | Zoom around the pointer                                |

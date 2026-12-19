@@ -111,9 +111,13 @@ impl Viewer {
                     Release::Markup => viewer.end_markup(),
                     Release::Selection { edit } => {
                         viewer.end_selection();
-                        // A click on a markup not yet saved opens it to edit.
-                        if edit && let Some((x, y)) = gesture.start_point() {
-                            viewer.edit_markup_at(x, y);
+                        // A click on a markup not yet saved opens it to
+                        // edit; otherwise a click on a link follows it.
+                        if edit
+                            && let Some((x, y)) = gesture.start_point()
+                            && !viewer.edit_markup_at(x, y)
+                        {
+                            viewer.follow_link_at(x, y);
                         }
                     }
                 }
@@ -172,7 +176,8 @@ impl Viewer {
         });
         canvas.add_controller(pinch);
 
-        // I-beam cursor over the page, cross-hair when redacting.
+        // I-beam cursor over the page, cross-hair when redacting, a hand
+        // over a mark or a link; a link's tooltip says where it leads.
         let motion = gtk::EventControllerMotion::new();
         let weak = self.weak();
         motion.connect_motion(move |_, x, y| {
@@ -181,12 +186,19 @@ impl Viewer {
                 let over_page = viewer.layout().is_some_and(|l| l.contains(x, y));
                 let drawing = viewer.0.state.borrow().tool.draws();
                 let over_markup = !drawing && over_page && viewer.markup_under(x, y).is_some();
+                let link = (!drawing && !over_markup)
+                    .then(|| viewer.link_under(x, y))
+                    .flatten();
+                let tooltip = link.as_ref().map(|link| viewer.describe_link(link));
+                if viewer.0.canvas.tooltip_text().map(|t| t.to_string()) != tooltip {
+                    viewer.0.canvas.set_tooltip_text(tooltip.as_deref());
+                }
                 viewer
                     .0
                     .canvas
                     .set_cursor_from_name(Some(match (over_page, drawing) {
                         (true, true) => "crosshair",
-                        _ if over_markup => "pointer",
+                        _ if over_markup || link.is_some() => "pointer",
                         (true, false) => "text",
                         (false, _) => "default",
                     }));

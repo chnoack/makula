@@ -25,6 +25,7 @@ mod draw;
 mod files;
 mod find;
 mod highlight;
+mod links;
 mod markup;
 mod navigation;
 mod ocr;
@@ -391,6 +392,7 @@ impl Viewer {
             Command::PrevPage => self.go_to(|current, _| current - 1, 0.0),
             Command::FirstPage => self.go_to(|_, _| 0, 0.0),
             Command::LastPage => self.go_to(|_, n| n - 1, 0.0),
+            Command::Back => self.go_back(),
             // With the thumbnails open, ↑ / ↓ move between pages like in Preview.
             Command::ScrollDown if self.0.split.shows_sidebar() => {
                 self.go_to(|current, _| current + 1, 0.0)
@@ -833,6 +835,7 @@ fn enabled(command: Command, state: &State, situation: &Situation) -> bool {
     match command {
         Command::PrevPage | Command::FirstPage => index > 0,
         Command::NextPage | Command::LastPage => index + 1 < doc.n_pages(),
+        Command::Back => !doc.back.is_empty(),
         // Only for pages selected in the thumbnails, and never all.
         Command::DeletePage => {
             situation.sidebar
@@ -982,6 +985,13 @@ mod tests {
     #[test]
     fn what_needs_something_to_act_on() {
         let mut state = opened("enabled-rules", &["one", "two", "three"]);
+        // Back only once a link was followed.
+        assert!(!enabled(Command::Back, &state, &IDLE));
+        let page = state.doc.as_ref().unwrap().current;
+        state.doc.as_mut().unwrap().back.push((page, 0.0));
+        assert!(enabled(Command::Back, &state, &IDLE));
+        state.doc.as_mut().unwrap().back.clear();
+
         // Page turns stop at the ends.
         assert!(!enabled(Command::PrevPage, &state, &IDLE));
         assert!(!enabled(Command::FirstPage, &state, &IDLE));

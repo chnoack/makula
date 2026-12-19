@@ -7,10 +7,12 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::highlight::Highlight;
+use crate::links::{self, Link};
 use crate::markup::Markup;
 use crate::ocr;
 use crate::page::{PageRef, poppler_page};
@@ -59,6 +61,11 @@ pub(super) struct OpenDocument {
     /// The password the document was opened with (encrypted PDFs only),
     /// kept in memory for saving and reloading.
     pub(super) password: Option<String>,
+    /// The links of `current`, read when first asked for.
+    links: RefCell<Option<(PageRef, Vec<Link>)>>,
+    /// Where links were followed from, the latest last: the page and how
+    /// far it was scrolled down, for going back.
+    pub(super) back: Vec<(PageRef, f64)>,
     /// Renders the page on screen.
     pub(super) view: Worker,
     /// Renders thumbnails and searches, so neither holds up the page.
@@ -244,6 +251,8 @@ impl OpenDocument {
             ocr: Vec::new(),
             twin: None,
             history: Vec::new(),
+            links: RefCell::default(),
+            back: Vec::new(),
             password: password.map(str::to_owned),
         })
     }
@@ -268,6 +277,19 @@ impl OpenDocument {
     /// Position of the current page among the pages shown.
     pub(super) fn position(&self) -> i32 {
         self.pages.position_of(self.current).unwrap_or(0)
+    }
+
+    /// The link at `point` (unrotated page points) of the current page.
+    pub(super) fn link_at(&self, point: (f64, f64)) -> Option<Link> {
+        let mut cache = self.links.borrow_mut();
+        if cache.as_ref().is_none_or(|(page, _)| *page != self.current) {
+            let links = self
+                .file(self.current.file)
+                .map(|file| links::links(file, &self.page))
+                .unwrap_or_default();
+            *cache = Some((self.current, links));
+        }
+        links::at(&cache.as_ref()?.1, point).cloned()
     }
 
     /// File `file` of the document: 0 is its own, then the imports.

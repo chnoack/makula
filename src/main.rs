@@ -16,6 +16,7 @@ mod highlight;
 mod image;
 mod jxl;
 mod layout;
+mod links;
 mod markup;
 mod ocr;
 mod page;

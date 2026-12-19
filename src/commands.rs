@@ -15,6 +15,7 @@ pub enum Command {
     PrevPage,
     FirstPage,
     LastPage,
+    Back,
     ScrollDown,
     ScrollUp,
     ScrollLeft,
@@ -150,6 +151,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Navigation,
         description: "Scroll up (previous page when the page fits)",
         keys: &["↑", "k"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::Back,
+        action: "back",
+        group: Group::Navigation,
+        description: "Go back to where a link was followed from",
+        keys: &["b", "Alt+←"],
         footer: None,
     },
     CommandInfo {
@@ -454,6 +463,13 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         | gdk::ModifierType::SUPER_MASK
         | gdk::ModifierType::CONTROL_MASK
         | gdk::ModifierType::META_MASK;
+    // Alt+← goes back, as in web browsers.
+    if state & (other_modifiers | primary | gdk::ModifierType::SHIFT_MASK)
+        == gdk::ModifierType::ALT_MASK
+        && matches!(key, Key::Left | Key::KP_Left)
+    {
+        return Some(Back);
+    }
     if state.intersects(other_modifiers - primary) {
         return None;
     }
@@ -484,6 +500,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Left | Key::KP_Left => Some(ScrollLeft),
         Key::Right | Key::KP_Right => Some(ScrollRight),
         Key::m => Some(ToggleSidebar),
+        Key::b => Some(Back),
         Key::slash | Key::KP_Divide => Some(Search),
         Key::n => Some(SearchNext),
         Key::N => Some(SearchPrev),
@@ -553,6 +570,12 @@ mod tests {
         assert_eq!(for_key(Key::n, none), Some(Command::SearchNext));
         assert_eq!(for_key(Key::N, M::SHIFT_MASK), Some(Command::SearchPrev));
         assert_eq!(for_key(Key::s, primary_modifier()), Some(Command::Save));
+        // Back after following a link: b, or Alt+← as in browsers.
+        assert_eq!(for_key(Key::b, none), Some(Command::Back));
+        assert_eq!(for_key(Key::Left, M::ALT_MASK), Some(Command::Back));
+        assert_eq!(for_key(Key::Left, none), Some(Command::ScrollLeft));
+        assert_eq!(for_key(Key::Left, M::ALT_MASK | M::SHIFT_MASK), None);
+        assert_eq!(for_key(Key::Right, M::ALT_MASK), None);
     }
 
     #[test]
@@ -630,6 +653,7 @@ mod tests {
             Command::PrevPage,
             Command::FirstPage,
             Command::LastPage,
+            Command::Back,
             Command::ScrollDown,
             Command::ScrollUp,
             Command::ScrollLeft,
