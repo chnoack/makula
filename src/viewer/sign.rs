@@ -10,15 +10,15 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::gdk;
 
-use super::Viewer;
-use super::tool::Tool;
+use super::markup::swatch_button;
+use super::tool::{self, Tool};
+use super::{OpenDocument, Viewer};
 use crate::markup::Markup;
+use crate::rotation::Rotation;
 use crate::signature::{self, INKS, Signature};
 
 /// How near a corner, in logical pixels, grabs it to resize.
 const HANDLE: f64 = 10.0;
-/// Drags shorter than this, in logical pixels, are clicks.
-const CLICK: f64 = 3.0;
 
 /// A placed signature under the pointer: its index in
 /// `OpenDocument::markups`, the corner (see `signature::corners`) that
@@ -39,9 +39,29 @@ pub(super) struct SignEdit {
     pub rect: [f64; 4],
 }
 
-/// Remember the width of `rect` as the one to place signatures at.
-fn state_width(width: &mut Option<f64>, rect: [f64; 4]) {
-    *width = Some(rect[2] - rect[0]);
+/// Remember the width `rect` is seen at, on a page shown turned by
+/// `turn`, as the one to place signatures at.
+fn state_width(width: &mut Option<f64>, rect: [f64; 4], turn: Rotation) {
+    *width = Some(signature::seen_size(rect, turn).0);
+}
+
+/// Where `signature` goes on the current page of `doc` for a drag from
+/// `a` to `b` (page points), as wide as `width` for a click, and how the
+/// page is turned: worked out as the page is seen, so it reads upright.
+pub(super) fn placement(
+    doc: &OpenDocument,
+    signature: &Signature,
+    a: (f64, f64),
+    b: (f64, f64),
+    width: f64,
+) -> ([f64; 4], Rotation) {
+    let turn = doc.rotation();
+    let (w, h) = doc.page.size();
+    let seen = |(x, y): (f64, f64)| turn.apply(x, y, w, h);
+    let [x1, y1, x2, y2] = signature.placed(seen(a), seen(b), width, turn.size(w, h));
+    let (ax, ay) = turn.to_page(x1, y1, w, h);
+    let (bx, by) = turn.to_page(x2, y2, w, h);
+    ([ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)], turn)
 }
 
 impl Viewer {
@@ -93,22 +113,7 @@ impl Viewer {
             cr.stroke().ok();
             let [r, g, b] = INKS[0].1;
             cr.set_source_rgb(r, g, b);
-            cr.set_line_width(2.5);
-            cr.set_line_cap(gtk::cairo::LineCap::Round);
-            cr.set_line_join(gtk::cairo::LineJoin::Round);
-            for stroke in drawn.borrow().iter() {
-                cr.new_path();
-                for segment in signature::path(stroke, |p| p) {
-                    match segment {
-                        signature::Segment::Move((x, y)) => cr.move_to(x, y),
-                        signature::Segment::Line((x, y)) => cr.line_to(x, y),
-                        signature::Segment::Curve(a, b, c) => {
-                            cr.curve_to(a.0, a.1, b.0, b.1, c.0, c.1)
-                        }
-                    }
-                }
-                cr.stroke().ok();
-            }
+            signature::stroke(cr, &drawn.borrow(), |p| p, 2.5);
         });
 
         let use_button = gtk::Button::builder()
@@ -258,38 +263,19 @@ impl Viewer {
 
     /// Ask for a picture of a signature, then call `then` with it.
     fn choose_picture(&self, then: impl FnOnce(&Self, gtk::gio::File) + 'static) {
-        let filter = gtk::FileFilter::new();
-        filter.set_name(Some("Pictures"));
-        for mime in ["image/png", "image/jpeg", "image/tiff"] {
-            filter.add_mime_type(mime);
-        }
-        for suffix in ["png", "jpg", "jpeg", "tif", "tiff"] {
-            filter.add_suffix(suffix);
-        }
-        let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
-        filters.append(&filter);
-        let dialog = gtk::FileDialog::builder()
-            .title("Load a Picture of Your Signature")
-            .modal(true)
-            .filters(&filters)
-            .default_filter(&filter)
-            .build();
-        let weak = self.weak();
-        dialog.open(
-            Some(&self.0.window),
-            gtk::gio::Cancellable::NONE,
-            move |result| {
-                if let (Some(viewer), Ok(file)) = (Self::upgrade(&weak), result) {
-                    then(&viewer, file);
-                }
-            },
+        self.ask_for_file(
+            "Load a Picture of Your Signature",
+            "Pictures",
+            &["image/png", "image/jpeg", "image/tiff"],
+            &["png", "jpg", "jpeg", "tif", "tiff"],
+            then,
         );
     }
 
     /// Start placing the signature at the canvas point `(x, y)`, or, on
     /// one placed already (or another mark), edit that instead.
     pub(super) fn begin_signing(&self, x: f64, y: f64) {
-        let Some(point) = self.sign_point(x, y) else {
+        let Some(point) = self.clamped_page_point(x, y) else {
             return;
         };
         if self.markup_under(x, y).is_some() {
@@ -297,16 +283,16 @@ impl Viewer {
             self.edit_markup_at(x, y);
             return;
         }
-        self.0.state.borrow_mut().sign_drag = Some((point, point));
+        self.0.state.borrow_mut().tool_drag = Some((point, point));
         self.0.canvas.queue_draw();
     }
 
     /// Extend the area the signature goes into to the canvas point `(x, y)`.
     pub(super) fn update_signing(&self, x: f64, y: f64) {
-        let Some(point) = self.sign_point(x, y) else {
+        let Some(point) = self.clamped_page_point(x, y) else {
             return;
         };
-        if let Some((_, end)) = self.0.state.borrow_mut().sign_drag.as_mut() {
+        if let Some((_, end)) = self.0.state.borrow_mut().tool_drag.as_mut() {
             *end = point;
         }
         self.0.canvas.queue_draw();
@@ -317,7 +303,7 @@ impl Viewer {
     pub(super) fn end_signing(&self) {
         let (drag, signature) = {
             let state = self.0.state.borrow();
-            (state.sign_drag, state.signature.clone())
+            (state.tool_drag, state.signature.clone())
         };
         self.tool_used();
         let (Some((a, b)), Some(signature)) = (drag, signature) else {
@@ -331,11 +317,11 @@ impl Viewer {
             let Some(doc) = state.doc.as_mut() else {
                 return;
             };
-            let rect = signature.placed(a, b, width, doc.page.size());
+            let (rect, turn) = placement(doc, &signature, a, b, width);
             // The next one is placed as big.
-            state_width(&mut state.sign_width, rect);
+            state_width(&mut state.sign_width, rect, turn);
             let page = doc.current;
-            doc.mark_up(page, Markup::signature(&signature, rect, INKS[0].1))
+            doc.mark_up(page, Markup::signature(&signature, rect, turn, INKS[0].1))
         };
         self.0.state.borrow_mut().pending_markup = Some(index);
         self.sync_markups();
@@ -354,11 +340,13 @@ impl Viewer {
             let Some((_, placed)) = doc.markups.get(index) else {
                 return;
             };
+            // As high as it is seen, around the same center.
             let [x1, y1, x2, y2] = placed.rect;
-            let (cx, h) = ((x1 + x2) / 2.0, y2 - y1);
-            let w = h * signature.aspect;
-            let rect = [cx - w / 2.0, y1, cx + w / 2.0, y2];
-            let markup = Markup::signature(signature, rect, placed.color);
+            let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+            let seen_h = signature::seen_size(placed.rect, placed.turn).1;
+            let (w, h) = placed.turn.size(seen_h * signature.aspect, seen_h);
+            let rect = [cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0];
+            let markup = Markup::signature(signature, rect, placed.turn, placed.color);
             doc.replace_markup(index, markup);
         }
         self.sync_markups();
@@ -374,18 +362,7 @@ impl Viewer {
         row.set_margin_start(6);
         row.set_margin_end(6);
         for &(name, color) in &INKS {
-            let button = gtk::Button::builder().tooltip_text(name).build();
-            let swatch = gtk::DrawingArea::builder()
-                .content_width(24)
-                .content_height(24)
-                .build();
-            let [r, g, b] = color;
-            swatch.set_draw_func(move |_, cr, w, h| {
-                cr.set_source_rgb(r, g, b);
-                cr.rectangle(0.0, 0.0, f64::from(w), f64::from(h));
-                cr.fill().ok();
-            });
-            button.set_child(Some(&swatch));
+            let button = swatch_button(name, color);
             let weak = self.weak();
             button.connect_clicked(move |_| {
                 if let Some(viewer) = Self::upgrade(&weak) {
@@ -512,7 +489,7 @@ impl Viewer {
         let Some(grab) = self.signature_grab(x, y) else {
             return false;
         };
-        let Some(start) = self.sign_point(x, y) else {
+        let Some(start) = self.clamped_page_point(x, y) else {
             return false;
         };
         let mut state = self.0.state.borrow_mut();
@@ -536,7 +513,7 @@ impl Viewer {
     /// Move or resize the signature being dragged, to the canvas point
     /// `(x, y)`.
     pub(super) fn update_sign_edit(&self, x: f64, y: f64) {
-        let Some(point) = self.sign_point(x, y) else {
+        let Some(point) = self.clamped_page_point(x, y) else {
             return;
         };
         {
@@ -568,7 +545,7 @@ impl Viewer {
         let Some(edit) = self.0.state.borrow_mut().sign_edit.take() else {
             return;
         };
-        if offset.0.hypot(offset.1) < CLICK {
+        if offset.0.hypot(offset.1) < tool::CLICK_SLOP {
             if let Some(doc) = self.0.state.borrow_mut().doc.as_mut()
                 && let Some((_, markup)) = doc.markups.get_mut(edit.grab.index)
             {
@@ -584,20 +561,12 @@ impl Viewer {
                 .doc
                 .as_ref()
                 .and_then(|doc| doc.markups.get(edit.grab.index))
-                .map(|(_, m)| m.rect);
-            if let Some(rect) = rect {
-                state_width(&mut state.sign_width, rect);
+                .map(|(_, m)| (m.rect, m.turn));
+            if let Some((rect, turn)) = rect {
+                state_width(&mut state.sign_width, rect, turn);
             }
         }
         self.sync_markups();
         self.update_view();
-    }
-
-    /// Canvas position → page point, kept on the page.
-    fn sign_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let layout = self.layout()?;
-        let (px, py) = self.page_point(layout, x, y)?;
-        let (w, h) = self.0.state.borrow().doc.as_ref()?.page.size();
-        Some((px.clamp(0.0, w), py.clamp(0.0, h)))
     }
 }

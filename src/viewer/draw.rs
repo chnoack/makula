@@ -223,8 +223,8 @@ impl Viewer {
         let rotation = doc.rotation_of(index);
         // ---- redactions: filled as they will be, outlined until saved ----
         let dragged = state
-            .redact_drag
-            .filter(|_| current)
+            .tool_drag
+            .filter(|_| current && state.tool == Tool::Redact)
             .map(|(a, b)| Redaction::new(a, b, [1.0; 3]));
         let pending: Vec<&Redaction> = doc.redactions_on(index).collect();
         if !pending.is_empty() || dragged.is_some() {
@@ -277,8 +277,8 @@ impl Viewer {
 
         // ---- markups: a colored border around a faintly filled interior ----
         let dragged_markup = state
-            .markup_drag
-            .filter(|_| current)
+            .tool_drag
+            .filter(|_| current && state.tool == Tool::Markup)
             .map(|(a, b)| Markup::new(a, b, markup::DEFAULT_COLOR));
         let marked: Vec<&Markup> = doc.markups_on(index).collect();
         if !marked.is_empty() || dragged_markup.is_some() {
@@ -291,7 +291,7 @@ impl Viewer {
             for markup in marked {
                 if markup.is_signature() {
                     if let Some(ink) = &markup.ink {
-                        signature::draw(cr, ink, markup.rect, markup.color, 1.0);
+                        signature::draw(cr, ink, markup.rect, markup.turn, markup.color, 1.0);
                     }
                     continue;
                 }
@@ -354,7 +354,7 @@ impl Viewer {
             && state.tool == Tool::Sign
             && let Some(signature) = &state.signature
         {
-            let ends = state.sign_drag.or_else(|| {
+            let ends = state.tool_drag.or_else(|| {
                 let (x, y) = state.pointer?;
                 layout
                     .contains(x, y)
@@ -364,12 +364,13 @@ impl Viewer {
             if let Some((a, b)) = ends {
                 let size = page.size();
                 let width = state.sign_width.unwrap_or(signature::PLACED_WIDTH);
-                let rect = signature.placed(a, b, width, size);
+                let (rect, turn) = super::sign::placement(doc, signature, a, b, width);
                 cr.save().ok();
                 cr.translate(layout.x, layout.y);
                 cr.scale(layout.scale, layout.scale);
                 cr.transform(rotation.matrix(size.0, size.1));
-                signature::draw(cr, &signature.ink, rect, signature::INKS[0].1, 0.5);
+                let ink = signature::INKS[0].1;
+                signature::draw(cr, &signature.ink, rect, turn, ink, 0.5);
                 cr.restore().ok();
             }
         }

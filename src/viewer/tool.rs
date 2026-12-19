@@ -43,7 +43,7 @@ impl Tool {
 
 /// Moves shorter than this, in logical pixels, between press and release
 /// are clicks, not drags.
-const CLICK_SLOP: f64 = 3.0;
+pub(super) const CLICK_SLOP: f64 = 3.0;
 
 /// What letting go of the mouse button finishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

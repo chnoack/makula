@@ -19,6 +19,7 @@ use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream,
 
 use crate::redact::core_fonts;
 use crate::redact::space::{PageSpace, page_box};
+use crate::rotation::Rotation;
 use crate::save::{inherited, inherited_rotation};
 use crate::signature::{self, Coverage, Ink, Segment, Signature};
 
@@ -38,6 +39,9 @@ pub struct Markup {
     /// then it is drawn as ink alone, with no border, fill or text. `None`
     /// for a marked area.
     pub ink: Option<Ink>,
+    /// How the page was shown turned when the signature was placed: its
+    /// ink is turned back, to read upright as the page is shown.
+    pub turn: Rotation,
 }
 
 impl Markup {
@@ -49,16 +53,24 @@ impl Markup {
             color,
             text: String::new(),
             ink: None,
+            turn: Rotation::default(),
         }
     }
 
-    /// `signature` placed in `rect`, in `color`.
-    pub fn signature(signature: &Signature, rect: [f64; 4], color: [f64; 3]) -> Self {
+    /// `signature` placed in `rect`, in `color`, on a page shown turned
+    /// by `turn`.
+    pub fn signature(
+        signature: &Signature,
+        rect: [f64; 4],
+        turn: Rotation,
+        color: [f64; 3],
+    ) -> Self {
         Self {
             rect,
             color,
             text: String::new(),
             ink: Some(signature.ink.clone()),
+            turn,
         }
     }
 
@@ -350,7 +362,7 @@ fn content_bytes(
             Some(Ink::Strokes(strokes)) => out.extend(ink_bytes(space, markup, strokes)),
             Some(Ink::Picture(_)) => {
                 let name = pictures.next().expect("a name for each picture");
-                out.extend(picture_bytes(space, markup.rect, name));
+                out.extend(picture_bytes(space, markup, name));
             }
             None => {}
         }
@@ -378,9 +390,10 @@ fn content_bytes(
 /// rectangle through `space` into user space.
 fn ink_bytes(space: &PageSpace, markup: &Markup, strokes: &[Vec<(f64, f64)>]) -> Vec<u8> {
     let [r, g, b] = markup.color;
-    let width = signature::pen_width(markup.height());
+    let width = signature::pen_width(signature::seen_size(markup.rect, markup.turn).1);
     let mut out = format!("q\n{r:.4} {g:.4} {b:.4} RG\n{width:.4} w 1 J 1 j\n").into_bytes();
-    let to_user = |p| space.to_user(signature::in_rect(markup.rect)(p));
+    let at = signature::in_rect(markup.rect, markup.turn);
+    let to_user = |p| space.to_user(at(p));
     for stroke in strokes {
         for segment in signature::path(stroke, to_user) {
             let op = match segment {
@@ -400,13 +413,14 @@ fn ink_bytes(space: &PageSpace, markup: &Markup, strokes: &[Vec<(f64, f64)>]) ->
 }
 
 /// The content drawing the image XObject `name` (a picture's signature)
-/// over `rect`, mapped through `space` into user space: upright on the
-/// page as it is shown, whatever its own rotation.
-fn picture_bytes(space: &PageSpace, [x1, y1, x2, y2]: [f64; 4], name: &str) -> Vec<u8> {
+/// over `markup`'s rectangle, mapped through `space` into user space:
+/// upright on the page as it is shown, whatever its rotations.
+fn picture_bytes(space: &PageSpace, markup: &Markup, name: &str) -> Vec<u8> {
     // An image's unit square starts at its bottom left.
-    let origin = space.to_user((x1, y2));
-    let right = space.to_user((x2, y2));
-    let up = space.to_user((x1, y1));
+    let at = signature::in_rect(markup.rect, markup.turn);
+    let origin = space.to_user(at((0.0, 1.0)));
+    let right = space.to_user(at((1.0, 1.0)));
+    let up = space.to_user(at((0.0, 0.0)));
     format!(
         "q\n{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} cm\n/{name} Do\nQ\n",
         right.0 - origin.0,
@@ -846,6 +860,7 @@ mod tests {
         Markup::signature(
             &signature,
             [100.0, 100.0, 200.0, 125.0],
+            Rotation::default(),
             signature::INKS[0].1,
         )
     }
@@ -904,7 +919,12 @@ mod tests {
             aspect: 5.0,
         };
         let ink = signature::INKS[0].1;
-        let markup = Markup::signature(&signature, [100.0, 180.0, 200.0, 240.0], ink);
+        let markup = Markup::signature(
+            &signature,
+            [100.0, 180.0, 200.0, 240.0],
+            Rotation::default(),
+            ink,
+        );
         assert!(markup.is_signature());
         apply_rewrite(&mut doc, page, (300.0, 400.0), &[markup]).unwrap();
 

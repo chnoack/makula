@@ -498,8 +498,7 @@ impl Viewer {
             state.search = None;
             state.search_generation += 1;
             state.tool = Default::default();
-            state.redact_drag = None;
-            state.markup_drag = None;
+            state.tool_drag = None;
             state.pending_markup = None;
         }
         self.0.sidebar.set_redactions(&[]);
@@ -1083,14 +1082,31 @@ impl Viewer {
 
     /// Ask for a PDF file or an image, then call `then` with it.
     fn choose_pdf(&self, title: &str, then: impl FnOnce(&Self, gio::File) + 'static) {
+        let mimes: Vec<&str> = std::iter::once("application/pdf")
+            .chain(crate::image::MIME_TYPES.iter().copied())
+            .collect();
+        let suffixes = [
+            "pdf", "png", "jpg", "jpeg", "jxl", "tif", "tiff", "heic", "heif",
+        ];
+        self.ask_for_file(title, "PDF Documents and Images", &mimes, &suffixes, then);
+    }
+
+    /// Ask for a file of the types `mimes` or `suffixes` (`kind` names
+    /// them), then call `then` with it.
+    pub(super) fn ask_for_file(
+        &self,
+        title: &str,
+        kind: &str,
+        mimes: &[&str],
+        suffixes: &[&str],
+        then: impl FnOnce(&Self, gio::File) + 'static,
+    ) {
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("PDF Documents and Images"));
-        filter.add_mime_type("application/pdf");
-        filter.add_suffix("pdf");
-        for mime in crate::image::MIME_TYPES {
+        filter.set_name(Some(kind));
+        for mime in mimes {
             filter.add_mime_type(mime);
         }
-        for suffix in ["png", "jpg", "jpeg", "jxl", "tif", "tiff", "heic", "heif"] {
+        for suffix in suffixes {
             filter.add_suffix(suffix);
         }
         let filters = gio::ListStore::new::<gtk::FileFilter>();

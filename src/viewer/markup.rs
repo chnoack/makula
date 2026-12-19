@@ -17,6 +17,24 @@ const MIN_SIZE: f64 = 2.0;
 /// Side of a color swatch button, in logical pixels.
 const SWATCH_SIZE: i32 = 24;
 
+/// A button showing `color`, named `name` in its tooltip.
+pub(super) fn swatch_button(name: &str, color: [f64; 3]) -> gtk::Button {
+    let swatch = gtk::DrawingArea::builder()
+        .content_width(SWATCH_SIZE)
+        .content_height(SWATCH_SIZE)
+        .build();
+    let [r, g, b] = color;
+    swatch.set_draw_func(move |_, cr, w, h| {
+        cr.set_source_rgb(r, g, b);
+        cr.rectangle(0.0, 0.0, f64::from(w), f64::from(h));
+        cr.fill().ok();
+    });
+    gtk::Button::builder()
+        .tooltip_text(name)
+        .child(&swatch)
+        .build()
+}
+
 impl Viewer {
     /// Fill in the popover (created and parented in `Viewer::new`,
     /// alongside the context menu): a row of color swatches and a delete
@@ -38,18 +56,7 @@ impl Viewer {
         swatches.set_margin_end(6);
 
         for &(name, color) in &PALETTE {
-            let button = gtk::Button::builder().tooltip_text(name).build();
-            let swatch = gtk::DrawingArea::builder()
-                .content_width(SWATCH_SIZE)
-                .content_height(SWATCH_SIZE)
-                .build();
-            let [r, g, b] = color;
-            swatch.set_draw_func(move |_, cr, w, h| {
-                cr.set_source_rgb(r, g, b);
-                cr.rectangle(0.0, 0.0, f64::from(w), f64::from(h));
-                cr.fill().ok();
-            });
-            button.set_child(Some(&swatch));
+            let button = swatch_button(name, color);
             let weak = self.weak();
             let view = text_view.clone();
             button.connect_clicked(move |_| {
@@ -135,7 +142,7 @@ impl Viewer {
     /// markup mode's one shot: editing an existing one leaves it right
     /// away; drawing a new one leaves it once the drag ends.
     pub(super) fn begin_markup(&self, x: f64, y: f64) {
-        let Some(point) = self.markup_point(x, y) else {
+        let Some(point) = self.clamped_page_point(x, y) else {
             return;
         };
         let existing = {
@@ -150,7 +157,7 @@ impl Viewer {
             self.edit_markup(index);
             return;
         }
-        self.0.state.borrow_mut().markup_drag = Some((point, point));
+        self.0.state.borrow_mut().tool_drag = Some((point, point));
         self.0.canvas.queue_draw();
     }
 
@@ -178,10 +185,10 @@ impl Viewer {
 
     /// Extend the in-progress drag to the canvas point `(x, y)`.
     pub(super) fn update_markup(&self, x: f64, y: f64) {
-        let Some(point) = self.markup_point(x, y) else {
+        let Some(point) = self.clamped_page_point(x, y) else {
             return;
         };
-        if let Some((_, end)) = self.0.state.borrow_mut().markup_drag.as_mut() {
+        if let Some((_, end)) = self.0.state.borrow_mut().tool_drag.as_mut() {
             *end = point;
         }
         self.0.canvas.queue_draw();
@@ -192,7 +199,7 @@ impl Viewer {
     /// its one shot for this press of `a` is used up either way, drawn or
     /// not.
     pub(super) fn end_markup(&self) {
-        let drag = self.0.state.borrow_mut().markup_drag.take();
+        let drag = self.0.state.borrow_mut().tool_drag.take();
         self.tool_used();
         let Some((a, b)) = drag else {
             return;
@@ -294,13 +301,5 @@ impl Viewer {
         if let Some(doc) = self.0.state.borrow().doc.as_ref() {
             self.0.sidebar.set_markups(&doc.markups);
         }
-    }
-
-    /// Canvas position → page point, kept on the page.
-    fn markup_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let layout = self.layout()?;
-        let (px, py) = self.page_point(layout, x, y)?;
-        let (w, h) = self.0.state.borrow().doc.as_ref()?.page.size();
-        Some((px.clamp(0.0, w), py.clamp(0.0, h)))
     }
 }

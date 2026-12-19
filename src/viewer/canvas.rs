@@ -311,6 +311,15 @@ impl Viewer {
         Some(state.doc.as_ref()?.to_page(layout.to_page(x, y)))
     }
 
+    /// The point of the current page at the canvas point `(x, y)`, kept on
+    /// the page: where a drawing tool's drag is.
+    pub(super) fn clamped_page_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let layout = self.layout()?;
+        let (px, py) = self.page_point(layout, x, y)?;
+        let (w, h) = self.0.state.borrow().doc.as_ref()?.page.size();
+        Some((px.clamp(0.0, w), py.clamp(0.0, h)))
+    }
+
     /// Start tracking a drag at the widget position `(x, y)`: a plain click
     /// clears the selection, a multi-click starts selecting by word or line.
     fn begin_selection(&self, x: f64, y: f64) {

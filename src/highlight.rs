@@ -52,7 +52,11 @@ impl Existing {
             .and_then(|(_, o)| o.as_dict().ok())
             .map(|d| d.iter().map(|(name, _)| name.clone()).collect())
             .unwrap_or_default();
-        let contents = match doc.get_dictionary(page).ok().and_then(|p| p.get(b"Contents").ok()) {
+        let contents = match doc
+            .get_dictionary(page)
+            .ok()
+            .and_then(|p| p.get(b"Contents").ok())
+        {
             Some(Object::Array(items)) => items.clone(),
             Some(obj @ Object::Reference(id)) => match doc.get_object(*id) {
                 Ok(Object::Array(items)) => items.clone(),
@@ -86,7 +90,9 @@ fn content_bytes(space: &PageSpace, gs_name: &str, highlights: &[Highlight]) -> 
         out.extend(format!("{r:.4} {g:.4} {b:.4} rg\n").into_bytes());
         for &rect in &highlight.rects {
             let [x1, y1, x2, y2] = space.to_user_rect(rect);
-            out.extend(format!("{x1:.4} {y1:.4} {:.4} {:.4} re f\n", x2 - x1, y2 - y1).into_bytes());
+            out.extend(
+                format!("{x1:.4} {y1:.4} {:.4} {:.4} re f\n", x2 - x1, y2 - y1).into_bytes(),
+            );
         }
     }
     out.extend(b"Q\n");
@@ -133,7 +139,10 @@ pub fn apply_incremental(
     doc.add_graphics_state(page_id, gs_name.clone(), gs_id)
         .map_err(|e| e.to_string())?;
 
-    let mut stream = Stream::new(Dictionary::new(), content_bytes(&space, &gs_name, highlights));
+    let mut stream = Stream::new(
+        Dictionary::new(),
+        content_bytes(&space, &gs_name, highlights),
+    );
     let _ = stream.compress();
     let content_id = doc.new_document.add_object(stream);
 
@@ -160,7 +169,11 @@ fn own_dict(
     fallback: Option<Object>,
 ) -> Result<ObjectId, String> {
     let error = |e: lopdf::Error| e.to_string();
-    if !doc.get_dictionary(container).map_err(error)?.has(key.as_bytes()) {
+    if !doc
+        .get_dictionary(container)
+        .map_err(error)?
+        .has(key.as_bytes())
+    {
         let value = fallback.unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
         doc.get_dictionary_mut(container)
             .map_err(error)?
@@ -176,7 +189,9 @@ fn own_dict(
         Object::Reference(id) => Ok(id),
         Object::Dictionary(dict) => {
             let id = doc.add_object(dict);
-            doc.get_dictionary_mut(container).map_err(error)?.set(key, id);
+            doc.get_dictionary_mut(container)
+                .map_err(error)?
+                .set(key, id);
             Ok(id)
         }
         _ => Err(format!("the page's /{key} is not a dictionary")),
@@ -207,7 +222,10 @@ pub fn apply_rewrite(
         .map_err(|e| e.to_string())?
         .set(gs_name.clone(), gs_id);
 
-    let mut stream = Stream::new(Dictionary::new(), content_bytes(&space, &gs_name, highlights));
+    let mut stream = Stream::new(
+        Dictionary::new(),
+        content_bytes(&space, &gs_name, highlights),
+    );
     let _ = stream.compress();
     let content_id = doc.add_object(stream);
     let mut contents = existing.contents;
@@ -276,13 +294,25 @@ mod tests {
             .unwrap()
             .as_reference()
             .unwrap();
-        let original_bytes = doc.get_object(original_id).unwrap().as_stream().unwrap().content.clone();
+        let original_bytes = doc
+            .get_object(original_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .clone();
 
         let highlight = Highlight {
             rects: vec![[40.0, 90.0, 120.0, 110.0]],
             color: COLOR,
         };
-        apply_rewrite(&mut doc, page, (300.0, 400.0), std::slice::from_ref(&highlight)).unwrap();
+        apply_rewrite(
+            &mut doc,
+            page,
+            (300.0, 400.0),
+            std::slice::from_ref(&highlight),
+        )
+        .unwrap();
 
         // The original content stream is untouched; a new one was appended.
         let dict = doc.get_dictionary(page).unwrap();
@@ -292,7 +322,11 @@ mod tests {
         assert_eq!(contents.len(), 2);
         assert_eq!(contents[0], Object::Reference(original_id));
         assert_eq!(
-            doc.get_object(original_id).unwrap().as_stream().unwrap().content,
+            doc.get_object(original_id)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content,
             original_bytes
         );
         let new_stream = doc

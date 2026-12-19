@@ -15,6 +15,8 @@ use std::sync::Arc;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 
+use crate::rotation::Rotation;
+
 /// Strokes, each a list of points.
 pub type Strokes = Vec<Vec<(f64, f64)>>;
 
@@ -470,15 +472,38 @@ pub fn pen_width(height: f64) -> f64 {
     (height * 0.035).clamp(0.6, 4.0)
 }
 
-/// `[x1, y1, x2, y2]` mapping of a point of a signature's box (0 to 1).
-pub fn in_rect([x1, y1, x2, y2]: [f64; 4]) -> impl Fn((f64, f64)) -> (f64, f64) {
-    move |(x, y)| (x1 + x * (x2 - x1), y1 + y * (y2 - y1))
+/// Where a point of a signature's box (0 to 1 each way, from its top
+/// left as it is seen) lies in `rect`, in page coordinates, on a page
+/// shown turned by `turn`: so that it reads upright as the page is shown.
+pub fn in_rect([x1, y1, x2, y2]: [f64; 4], turn: Rotation) -> impl Fn((f64, f64)) -> (f64, f64) {
+    let (w, h) = (x2 - x1, y2 - y1);
+    // As `Rotation::to_page` turns a point seen back onto the page.
+    move |(u, v)| match turn.degrees() {
+        90 => (x1 + v * w, y2 - u * h),
+        180 => (x2 - u * w, y2 - v * h),
+        270 => (x2 - v * w, y1 + u * h),
+        _ => (x1 + u * w, y1 + v * h),
+    }
 }
 
-/// Draw `ink` into `rect`, in the current cairo coordinates, in `color`
-/// at `alpha`.
-pub fn draw(cr: &cairo::Context, ink: &Ink, rect: [f64; 4], color: [f64; 3], alpha: f64) {
+/// The size `rect` (in page coordinates) is seen at on a page shown
+/// turned by `turn`.
+pub fn seen_size([x1, y1, x2, y2]: [f64; 4], turn: Rotation) -> (f64, f64) {
+    turn.size(x2 - x1, y2 - y1)
+}
+
+/// Draw `ink` into `rect`, upright on a page shown turned by `turn`, in
+/// the current cairo coordinates (the page's), in `color` at `alpha`.
+pub fn draw(
+    cr: &cairo::Context,
+    ink: &Ink,
+    rect: [f64; 4],
+    turn: Rotation,
+    color: [f64; 3],
+    alpha: f64,
+) {
     let [r, g, b] = color;
+    let at = in_rect(rect, turn);
     let strokes = match ink {
         Ink::Strokes(strokes) => strokes,
         Ink::Picture(coverage) => {
@@ -495,13 +520,19 @@ pub fn draw(cr: &cairo::Context, ink: &Ink, rect: [f64; 4], color: [f64; 3], alp
             let Some(surface) = surface else {
                 return;
             };
-            let [x1, y1, x2, y2] = rect;
+            // The picture's pixels onto the page, turned as the box is.
+            let origin = at((0.0, 0.0));
+            let (right, down) = (at((1.0, 0.0)), at((0.0, 1.0)));
+            let (pw, ph) = (coverage.width as f64, coverage.height as f64);
             cr.save().ok();
-            cr.translate(x1, y1);
-            cr.scale(
-                (x2 - x1) / coverage.width as f64,
-                (y2 - y1) / coverage.height as f64,
-            );
+            cr.transform(cairo::Matrix::new(
+                (right.0 - origin.0) / pw,
+                (right.1 - origin.1) / pw,
+                (down.0 - origin.0) / ph,
+                (down.1 - origin.1) / ph,
+                origin.0,
+                origin.1,
+            ));
             cr.set_source_rgba(r, g, b, alpha);
             cr.mask_surface(&surface, 0.0, 0.0).ok();
             cr.restore().ok();
@@ -510,12 +541,25 @@ pub fn draw(cr: &cairo::Context, ink: &Ink, rect: [f64; 4], color: [f64; 3], alp
     };
     cr.save().ok();
     cr.set_source_rgba(r, g, b, alpha);
-    cr.set_line_width(pen_width(rect[3] - rect[1]));
+    stroke(cr, strokes, at, pen_width(seen_size(rect, turn).1));
+    cr.restore().ok();
+}
+
+/// Stroke `strokes`, their points mapped by `at`, `width` wide and
+/// rounded, with the current cairo source.
+pub fn stroke(
+    cr: &cairo::Context,
+    strokes: &[Vec<(f64, f64)>],
+    at: impl Fn((f64, f64)) -> (f64, f64),
+    width: f64,
+) {
+    cr.save().ok();
+    cr.set_line_width(width);
     cr.set_line_cap(cairo::LineCap::Round);
     cr.set_line_join(cairo::LineJoin::Round);
-    for stroke in strokes {
+    for points in strokes {
         cr.new_path();
-        for segment in path(stroke, in_rect(rect)) {
+        for segment in path(points, &at) {
             match segment {
                 Segment::Move((x, y)) => cr.move_to(x, y),
                 Segment::Line((x, y)) => cr.line_to(x, y),
@@ -719,6 +763,32 @@ mod tests {
     }
 
     #[test]
+    fn its_box_reads_upright_on_a_turned_page() {
+        let (w, h) = (600.0, 800.0);
+        let rect = [100.0, 200.0, 140.0, 300.0];
+        for degrees in [0, 90, 180, 270] {
+            let turn = Rotation::from_degrees(degrees);
+            let at = in_rect(rect, turn);
+            // On screen, the box's top left, top right and bottom left are
+            // where they are seen.
+            let seen = |p: (f64, f64)| turn.apply(p.0, p.1, w, h);
+            let (tl, tr, bl) = (
+                seen(at((0.0, 0.0))),
+                seen(at((1.0, 0.0))),
+                seen(at((0.0, 1.0))),
+            );
+            assert!(
+                tr.0 > tl.0 && (tr.1 - tl.1).abs() < 1e-9,
+                "{degrees}: right"
+            );
+            assert!(bl.1 > tl.1 && (bl.0 - tl.0).abs() < 1e-9, "{degrees}: down");
+            // And it fills the rectangle.
+            let (sw, sh) = seen_size(rect, turn);
+            assert!(((tr.0 - tl.0) - sw).abs() < 1e-9 && ((bl.1 - tl.1) - sh).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn strokes_become_smooth_paths() {
         let id = |p| p;
         assert_eq!(path(&[], id), []);
@@ -733,7 +803,10 @@ mod tests {
         assert!(matches!(curved[1], Segment::Curve(_, _, (4.5, 1.5))));
         assert_eq!(curved[2], Segment::Line((6.0, 0.0)));
         // Mapped into an area.
-        let mapped = path(&[(0.0, 0.0), (1.0, 1.0)], in_rect([10.0, 20.0, 30.0, 60.0]));
+        let mapped = path(
+            &[(0.0, 0.0), (1.0, 1.0)],
+            in_rect([10.0, 20.0, 30.0, 60.0], Rotation::default()),
+        );
         assert_eq!(
             mapped,
             [Segment::Move((10.0, 20.0)), Segment::Line((30.0, 60.0))]

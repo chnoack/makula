@@ -573,6 +573,15 @@ impl OpenDocument {
             .map(|(_, entry)| entry)
     }
 
+    /// How many of `items` (redactions, highlights, markups) are on pages
+    /// still in the document: those on deleted ones are not saved.
+    pub(super) fn on_shown_pages<T>(&self, items: &[(PageRef, T)]) -> usize {
+        items
+            .iter()
+            .filter(|(page, _)| self.pages.position_of(*page).is_some())
+            .count()
+    }
+
     /// The markups on `page`.
     pub(super) fn markups_on(&self, page: PageRef) -> impl Iterator<Item = &Markup> {
         self.markups
@@ -1403,7 +1412,10 @@ pub(super) mod insert_tests {
         let saved = poppler::Document::from_file(&uri, None).unwrap();
         assert_eq!(saved.n_pages(), 2);
         // The text itself is untouched by highlighting.
-        assert_eq!(saved.page(0).unwrap().text().unwrap().trim(), "alpha secret");
+        assert_eq!(
+            saved.page(0).unwrap().text().unwrap().trim(),
+            "alpha secret"
+        );
         assert_eq!(saved.page(1).unwrap().text().unwrap().trim(), "beta");
 
         let loaded = lopdf::Document::load_mem(&saved_bytes).unwrap();
@@ -1436,6 +1448,7 @@ pub(super) mod insert_tests {
                 color: markup::DEFAULT_COLOR,
                 text: String::new(),
                 ink: None,
+                turn: Default::default(),
             },
         );
         let blue = [0.15, 0.4, 0.85];
@@ -1451,6 +1464,7 @@ pub(super) mod insert_tests {
                 color: markup::DEFAULT_COLOR,
                 text: String::new(),
                 ink: None,
+                turn: Default::default(),
             },
         );
         // No longer the last one added, but still editable by clicking it
@@ -1477,7 +1491,10 @@ pub(super) mod insert_tests {
         let saved = poppler::Document::from_file(&uri, None).unwrap();
         assert_eq!(saved.n_pages(), 2);
         // The text itself is untouched by marking it up.
-        assert_eq!(saved.page(0).unwrap().text().unwrap().trim(), "alpha secret");
+        assert_eq!(
+            saved.page(0).unwrap().text().unwrap().trim(),
+            "alpha secret"
+        );
         assert_eq!(saved.page(1).unwrap().text().unwrap().trim(), "beta");
 
         let loaded = lopdf::Document::load_mem(&saved_bytes).unwrap();
@@ -1564,6 +1581,7 @@ pub(super) mod insert_tests {
                 color: markup::DEFAULT_COLOR,
                 text: String::new(),
                 ink: None,
+                turn: Default::default(),
             },
         );
         doc.show(PageRef::own(1));
@@ -1575,6 +1593,7 @@ pub(super) mod insert_tests {
                 color: markup::DEFAULT_COLOR,
                 text: String::new(),
                 ink: None,
+                turn: Default::default(),
             },
         );
 

@@ -30,9 +30,7 @@ impl Viewer {
                 return;
             }
             state.tool = tool;
-            state.redact_drag = None;
-            state.markup_drag = None;
-            state.sign_drag = None;
+            state.tool_drag = None;
             if tool.draws() {
                 state.selection = Selection::None;
                 state.drag = None;
@@ -52,9 +50,7 @@ impl Viewer {
         {
             let mut state = self.0.state.borrow_mut();
             state.tool = state.tool.used();
-            state.redact_drag = None;
-            state.markup_drag = None;
-            state.sign_drag = None;
+            state.tool_drag = None;
         }
         self.0.canvas.set_cursor_from_name(Some("default"));
     }
@@ -62,19 +58,19 @@ impl Viewer {
     /// Start dragging a redaction rectangle at the canvas point `(x, y)`
     /// (ignored if it is off the page).
     pub(super) fn begin_redaction(&self, x: f64, y: f64) {
-        let Some(point) = self.redaction_point(x, y) else {
+        let Some(point) = self.clamped_page_point(x, y) else {
             return;
         };
-        self.0.state.borrow_mut().redact_drag = Some((point, point));
+        self.0.state.borrow_mut().tool_drag = Some((point, point));
         self.0.canvas.queue_draw();
     }
 
     /// Extend the in-progress drag to the canvas point `(x, y)`.
     pub(super) fn update_redaction(&self, x: f64, y: f64) {
-        let Some(point) = self.redaction_point(x, y) else {
+        let Some(point) = self.clamped_page_point(x, y) else {
             return;
         };
-        if let Some((_, end)) = self.0.state.borrow_mut().redact_drag.as_mut() {
+        if let Some((_, end)) = self.0.state.borrow_mut().tool_drag.as_mut() {
             *end = point;
         }
         self.0.canvas.queue_draw();
@@ -84,7 +80,7 @@ impl Viewer {
     /// leave redact mode: one drag per press of `x`, not a mode that stays
     /// on until pressed again or Esc.
     pub(super) fn end_redaction(&self) {
-        let drag = self.0.state.borrow_mut().redact_drag.take();
+        let drag = self.0.state.borrow_mut().tool_drag.take();
         if let Some((a, b)) = drag {
             let mut redaction = Redaction::new(a, b, WHITE);
             if redaction.width() >= MIN_SIZE && redaction.height() >= MIN_SIZE {
@@ -104,14 +100,6 @@ impl Viewer {
         if let Some(doc) = self.0.state.borrow().doc.as_ref() {
             self.0.sidebar.set_redactions(&doc.redactions);
         }
-    }
-
-    /// Canvas position → page point, kept on the page.
-    fn redaction_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let layout = self.layout()?;
-        let (px, py) = self.page_point(layout, x, y)?;
-        let (w, h) = self.0.state.borrow().doc.as_ref()?.page.size();
-        Some((px.clamp(0.0, w), py.clamp(0.0, h)))
     }
 
     /// The color of the current page just around `redaction`, as rendered.
