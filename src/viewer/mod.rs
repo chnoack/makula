@@ -30,6 +30,7 @@ mod links;
 mod markup;
 mod navigation;
 mod ocr;
+mod print;
 mod redact;
 mod tool;
 
@@ -131,6 +132,8 @@ struct Inner {
     busy_toast: RefCell<Option<adw::Toast>>,
     /// The languages text was last recognized in, for this session.
     ocr_languages: RefCell<Option<Vec<String>>>,
+    /// The printer and settings last printed with, for this session.
+    print_settings: RefCell<Option<gtk::PrintSettings>>,
     /// The look for a page to recognize, for the footer's hint.
     recognizable: RefCell<ocr::Lookout>,
     /// Render at the current scale on the next draw instead of showing a
@@ -270,6 +273,7 @@ impl Viewer {
             close_after_save: Cell::new(false),
             busy_toast: RefCell::default(),
             ocr_languages: RefCell::default(),
+            print_settings: RefCell::default(),
             recognizable: RefCell::default(),
         }));
 
@@ -501,6 +505,7 @@ impl Viewer {
             Command::Open => self.choose_file(),
             Command::Save => self.save(|_, _| {}),
             Command::SaveAs => self.save_as(),
+            Command::Print => self.print(),
             Command::Help => {
                 let info = self.0.state.borrow().doc.as_ref().map(OpenDocument::info);
                 dialogs::show_help(&self.0.window, info);
@@ -883,6 +888,7 @@ fn context_menu_model() -> gio::Menu {
         &[
             ("Save Changes", Command::Save),
             ("Save As…", Command::SaveAs),
+            ("Print…", Command::Print),
         ],
     ];
     let menu = gio::Menu::new();
@@ -952,6 +958,7 @@ fn enabled(command: Command, state: &State, situation: &Situation) -> bool {
         | Command::Markup
         | Command::Save
         | Command::SaveAs
+        | Command::Print
         | Command::RotatePageRight
         | Command::RotatePageLeft
         | Command::RotateAllRight
@@ -1033,6 +1040,7 @@ mod tests {
             Command::Markup,
             Command::Save,
             Command::SaveAs,
+            Command::Print,
             Command::RotatePageRight,
             Command::RotatePageLeft,
             Command::RotateAllRight,

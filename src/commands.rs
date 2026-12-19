@@ -47,6 +47,7 @@ pub enum Command {
     Open,
     Save,
     SaveAs,
+    Print,
     Help,
     Quit,
 }
@@ -397,6 +398,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: None,
     },
     CommandInfo {
+        command: Command::Print,
+        action: "print",
+        group: Group::Application,
+        description: "Print, with the changes not yet saved as they will be saved",
+        keys: &["p", "Ctrl+P"],
+        footer: None,
+    },
+    CommandInfo {
         command: Command::Help,
         action: "help",
         group: Group::Application,
@@ -493,6 +502,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
             Key::o => Some(Open),
             Key::s if shift => Some(SaveAs),
             Key::s => Some(Save),
+            Key::p => Some(Print),
             Key::q => Some(Quit),
             Key::z if !shift => Some(Undo),
             Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
@@ -541,6 +551,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Escape => Some(ClearSelection),
         Key::s => Some(Save),
         Key::S => Some(SaveAs),
+        Key::p => Some(Print),
         Key::question => Some(Help),
         Key::q => Some(Quit),
         _ => None,
@@ -582,6 +593,8 @@ mod tests {
         assert_eq!(for_key(Key::n, none), Some(Command::SearchNext));
         assert_eq!(for_key(Key::N, M::SHIFT_MASK), Some(Command::SearchPrev));
         assert_eq!(for_key(Key::s, primary_modifier()), Some(Command::Save));
+        assert_eq!(for_key(Key::p, none), Some(Command::Print));
+        assert_eq!(for_key(Key::p, primary_modifier()), Some(Command::Print));
         // Back after following a link: b, or Alt+← as in browsers.
         assert_eq!(for_key(Key::b, none), Some(Command::Back));
         assert_eq!(for_key(Key::Left, M::ALT_MASK), Some(Command::Back));
@@ -697,6 +710,7 @@ mod tests {
             Command::Open,
             Command::Save,
             Command::SaveAs,
+            Command::Print,
             Command::Help,
             Command::Quit,
         ];

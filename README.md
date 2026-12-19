@@ -44,6 +44,9 @@ Built with GTK 4, libadwaita and Poppler.
 - **Saving** writes changes (page rotations, deletions and the new page
   order) back into the PDF, only if there are any. The title shows “Edited”
   while changes are pending, and closing or quitting asks whether to save
+- **Printing** with the system's print dialog: each page fitted to the
+  paper, landscape pages in landscape, and the changes not yet saved
+  (redactions too) printed as they will be saved
 - **Text selection** with the mouse (drag; double-click for a word,
   triple-click for a line), or of the text of the current page or the
   whole document, highlighted in blue
@@ -99,6 +102,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `t`                       | Recognize text (OCR) with Tesseract                          |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
 | `S`                       | Save As: new name / folder, optional password, or pages as PNG / JPEG XL images (also `Ctrl+Shift+S`) |
+| `p`, `Ctrl+P`             | Print, with the changes not yet saved as they will be saved  |
 | `?`                       | Help: about, document, navigation & shortcuts, mouse         |
 | `q`                       | Quit, asking to save unsaved changes (also `Ctrl+Q`)         |
 
