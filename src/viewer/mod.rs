@@ -30,6 +30,7 @@ mod links;
 mod markup;
 mod navigation;
 mod ocr;
+mod present;
 mod print;
 mod redact;
 mod tool;
@@ -105,6 +106,11 @@ struct Inner {
     toasts: adw::ToastOverlay,
     footer: Footer,
     split: adw::OverlaySplitView,
+    toolbar: adw::ToolbarView,
+    /// The view to come back to, while presenting.
+    presenting: RefCell<Option<present::Before>>,
+    /// Counts pointer moves while presenting, to hide it once they stop.
+    pointer_moves: Cell<u64>,
     sidebar: Sidebar,
     contents: Contents,
     /// Thumbnails ("pages") or table of contents ("contents").
@@ -258,6 +264,9 @@ impl Viewer {
             toasts,
             footer,
             split,
+            toolbar: toolbar.clone(),
+            presenting: RefCell::default(),
+            pointer_moves: Cell::default(),
             sidebar,
             contents,
             side_stack,
@@ -325,6 +334,12 @@ impl Viewer {
         // window really closes. (The state holds the window, so waiting for
         // "destroy" would wait forever: each would keep the other alive.)
         let owner = RefCell::new(Some(viewer.clone()));
+        let weak = viewer.weak();
+        viewer.0.window.connect_fullscreened_notify(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.fullscreen_changed();
+            }
+        });
         viewer.0.window.connect_close_request(move |_| {
             let Some(viewer) = owner.borrow().clone() else {
                 return glib::Propagation::Proceed;
@@ -392,7 +407,12 @@ impl Viewer {
             {
                 return glib::Propagation::Proceed;
             }
-            match commands::for_key(key, state) {
+            let command = if viewer.is_presenting() {
+                commands::for_presenting_key(key, state)
+            } else {
+                commands::for_key(key, state)
+            };
+            match command {
                 Some(command) => {
                     let action = commands::info(command).action;
                     // Disabled actions (e.g. "next" on the last page) are no-ops.
@@ -453,6 +473,7 @@ impl Viewer {
             Command::ScrollUp => self.scroll_vertically(-KEY_SCROLL_STEP),
             Command::ToggleSidebar => self.show_side("pages"),
             Command::Contents => self.show_side("contents"),
+            Command::Present => self.toggle_presenting(),
             Command::ScrollRight => self.scroll_horizontally(KEY_SCROLL_STEP),
             Command::ScrollLeft => self.scroll_horizontally(-KEY_SCROLL_STEP),
             Command::ZoomIn => self.zoom_step(true, None),
@@ -880,6 +901,7 @@ fn context_menu_model() -> gio::Menu {
             ("Zoom Out", Command::ZoomOut),
             ("Zoom to Fit", Command::ZoomFit),
             ("Zoom to Width", Command::ZoomFitWidth),
+            ("Present", Command::Present),
         ],
         &[
             ("Rotate Page Left", Command::RotatePageLeft),
@@ -934,6 +956,7 @@ fn enabled(command: Command, state: &State, situation: &Situation) -> bool {
         Command::NextPage | Command::LastPage => index + 1 < doc.n_pages(),
         Command::Back => !doc.back.is_empty(),
         Command::Contents => doc.has_outline,
+        Command::Present => true,
         // Only for pages selected in the thumbnails, and never all.
         Command::DeletePage => {
             situation.sidebar

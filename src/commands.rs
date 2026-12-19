@@ -22,6 +22,7 @@ pub enum Command {
     ScrollRight,
     ToggleSidebar,
     Contents,
+    Present,
     ZoomIn,
     ZoomOut,
     ZoomFit,
@@ -197,6 +198,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: Some(("c", "Contents")),
     },
     CommandInfo {
+        command: Command::Present,
+        action: "present",
+        group: Group::Navigation,
+        description: "Present: full screen, a page at a time; arrow keys, Space or a click turn pages, Esc ends it",
+        keys: &["f"],
+        footer: None,
+    },
+    CommandInfo {
         command: Command::ZoomIn,
         action: "zoom-in",
         group: Group::Zoom,
@@ -225,7 +234,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         action: "zoom-fit-width",
         group: Group::Zoom,
         description: "Toggle between fitting the page's width and the whole page",
-        keys: &["F"],
+        keys: &["w"],
         footer: None,
     },
     CommandInfo {
@@ -521,6 +530,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Right | Key::KP_Right => Some(ScrollRight),
         Key::m => Some(ToggleSidebar),
         Key::c => Some(Contents),
+        Key::f => Some(Present),
         Key::b => Some(Back),
         Key::slash | Key::KP_Divide => Some(Search),
         Key::n => Some(SearchNext),
@@ -537,7 +547,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
         Key::_0 | Key::KP_0 => Some(ZoomFit),
-        Key::F => Some(ZoomFitWidth),
+        Key::w => Some(ZoomFitWidth),
         Key::space if shift => Some(PrevPage),
         Key::space => Some(NextPage),
         Key::Home | Key::KP_Home | Key::g => Some(FirstPage),
@@ -554,6 +564,50 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::p => Some(Print),
         Key::question => Some(Help),
         Key::q => Some(Quit),
+        _ => None,
+    }
+}
+
+/// The command for `key` while presenting: only turning pages and
+/// ending the presentation, with the keys presentation remotes send too.
+pub fn for_presenting_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
+    use Command::*;
+    use gdk::Key;
+    let modifiers = gdk::ModifierType::CONTROL_MASK
+        | gdk::ModifierType::ALT_MASK
+        | gdk::ModifierType::SUPER_MASK
+        | gdk::ModifierType::META_MASK;
+    if state.intersects(modifiers) {
+        return None;
+    }
+    let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+    match key {
+        Key::space if shift => Some(PrevPage),
+        Key::Right
+        | Key::KP_Right
+        | Key::Down
+        | Key::KP_Down
+        | Key::Page_Down
+        | Key::KP_Page_Down
+        | Key::space
+        | Key::Return
+        | Key::KP_Enter
+        | Key::n
+        | Key::j
+        | Key::l => Some(NextPage),
+        Key::Left
+        | Key::KP_Left
+        | Key::Up
+        | Key::KP_Up
+        | Key::Page_Up
+        | Key::KP_Page_Up
+        | Key::BackSpace
+        | Key::p
+        | Key::k
+        | Key::h => Some(PrevPage),
+        Key::Home | Key::KP_Home | Key::g => Some(FirstPage),
+        Key::End | Key::KP_End | Key::G => Some(LastPage),
+        Key::Escape | Key::f | Key::q => Some(Present),
         _ => None,
     }
 }
@@ -587,6 +641,30 @@ mod tests {
         assert_eq!(for_key(Key::s, none), Some(Command::Save));
         assert_eq!(for_key(Key::m, none), Some(Command::ToggleSidebar));
         assert_eq!(for_key(Key::c, none), Some(Command::Contents));
+        assert_eq!(for_key(Key::f, none), Some(Command::Present));
+        assert_eq!(for_key(Key::F, M::SHIFT_MASK), None);
+        let shift = M::SHIFT_MASK;
+        for (key, command) in [
+            (Key::Right, Command::NextPage),
+            (Key::space, Command::NextPage),
+            (Key::Page_Down, Command::NextPage),
+            (Key::Left, Command::PrevPage),
+            (Key::Page_Up, Command::PrevPage),
+            (Key::BackSpace, Command::PrevPage),
+            (Key::Home, Command::FirstPage),
+            (Key::End, Command::LastPage),
+            (Key::Escape, Command::Present),
+            (Key::f, Command::Present),
+        ] {
+            assert_eq!(for_presenting_key(key, none), Some(command), "{key:?}");
+        }
+        assert_eq!(
+            for_presenting_key(Key::space, shift),
+            Some(Command::PrevPage)
+        );
+        // Nothing else: no editing while presenting.
+        assert_eq!(for_presenting_key(Key::x, none), None);
+        assert_eq!(for_presenting_key(Key::Right, M::CONTROL_MASK), None);
         assert_eq!(for_key(Key::slash, none), Some(Command::Search));
         // "/" is Shift+7 on German layouts.
         assert_eq!(for_key(Key::slash, M::SHIFT_MASK), Some(Command::Search));
@@ -619,8 +697,7 @@ mod tests {
             Some(Command::SaveAs)
         );
         assert_eq!(for_key(Key::s, primary_modifier()), Some(Command::Save));
-        assert_eq!(for_key(Key::F, M::SHIFT_MASK), Some(Command::ZoomFitWidth));
-        assert_eq!(for_key(Key::f, none), None);
+        assert_eq!(for_key(Key::w, none), Some(Command::ZoomFitWidth));
         assert_eq!(
             for_key(Key::minus, primary_modifier()),
             Some(Command::ZoomOut)
@@ -685,6 +762,7 @@ mod tests {
             Command::ScrollRight,
             Command::ToggleSidebar,
             Command::Contents,
+            Command::Present,
             Command::ZoomIn,
             Command::ZoomOut,
             Command::ZoomFit,

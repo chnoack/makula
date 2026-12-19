@@ -148,10 +148,12 @@ impl Viewer {
             (Some(l), None) if l.scale > 0.0 => (l.pan_x / l.scale, l.pan_y / l.scale),
             _ => (0.0, 0.0),
         };
+        // Presenting, the view to remember is the one before.
+        let presented = self.0.presenting.borrow().as_ref().map(|b| b.zoom);
         let position = positions::Position {
             page: doc.current.index,
-            zoom: state.zoom,
-            pan,
+            zoom: presented.unwrap_or(state.zoom),
+            pan: if presented.is_some() { (0.0, 0.0) } else { pan },
         };
         Some((doc.file.path()?, position))
     }

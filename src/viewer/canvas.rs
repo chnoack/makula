@@ -117,7 +117,10 @@ impl Viewer {
                             && let Some((x, y)) = gesture.start_point()
                             && !viewer.edit_markup_at(x, y)
                         {
-                            viewer.follow_link_at(x, y);
+                            // Presenting, a click elsewhere turns the page.
+                            if !viewer.follow_link_at(x, y) && viewer.is_presenting() {
+                                viewer.go_to(|current, _| current + 1, 0.0);
+                            }
                         }
                     }
                 }
@@ -197,11 +200,15 @@ impl Viewer {
                     .0
                     .canvas
                     .set_cursor_from_name(Some(match (over_page, drawing) {
+                        _ if viewer.is_presenting() && link.is_none() => "default",
                         (true, true) => "crosshair",
                         _ if over_markup || link.is_some() => "pointer",
                         (true, false) => "text",
                         (false, _) => "default",
                     }));
+                if viewer.is_presenting() {
+                    viewer.hide_pointer_soon();
+                }
             }
         });
         canvas.add_controller(motion);

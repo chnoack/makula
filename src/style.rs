@@ -18,6 +18,11 @@ const CSS: &str = r#"
     }
 }
 
+/* Presenting: the page alone on black. */
+.makula-canvas.makula-presenting {
+    background-color: black;
+}
+
 /* ---- thumbnail sidebar ------------------------------------------- */
 .makula-thumbnails {
     padding: 6px;

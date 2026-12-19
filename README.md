@@ -50,6 +50,10 @@ Built with GTK 4, libadwaita and Poppler.
   zoom and scroll position it was left at. The last 1000 files are kept in
   `~/.local/state/makula/positions` (or under `$XDG_STATE_HOME`); delete
   that file to forget them
+- **Presentation mode** (`f`): the page alone, fitted to the full screen
+  on black, without bars or sidebar; arrow keys, `Space`, `Page Down` (as
+  presentation remotes send) or a click turn pages, the pointer hides when
+  not moved, and `Esc` brings the view back as it was
 - **Printing** with the system's print dialog: each page fitted to the
   paper, landscape pages in landscape, and the changes not yet saved
   (redactions too) printed as they will be saved
@@ -89,13 +93,14 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `←` `→`                   | Scroll a zoomed page sideways; turn pages when the page fits |
 | `Home` / `End`, `g` / `G` | First / last page                                            |
 | `b`, `Alt+←`              | Back to where a link was followed from                       |
+| `f`                       | Present: full screen on black; `→` / `Space` / click next, `←` previous, `Esc` ends |
 | `m`                       | Show / hide the page thumbnails                              |
 | `c`                       | Show / hide the table of contents (documents that have one)  |
 | `/`                       | Search; `Enter` / `Shift+Enter` for next / previous match    |
 | `n` / `N`                 | Next / previous search match                                 |
 | `+` / `-`                 | Zoom in / out (also `=`, keypad `+` `-`, `Ctrl++`, `Ctrl+-`) |
 | `0`                       | Fit the page to the window (also `Ctrl+0`)                   |
-| `F`                       | Toggle between fitting the page's width and the whole page   |
+| `w`                       | Toggle between fitting the page's width and the whole page   |
 | `r` / `l`                 | Rotate the current page (or the selected thumbnails) 90° right / left |
 | `R` / `L`                 | Rotate all pages 90° right / left                            |
 | `Delete`                  | Delete the pages selected in the thumbnails                  |
@@ -229,8 +234,7 @@ switch on: a page is never turned into an image for text recognition.
 
 ## Limitations
 
-- Search does not find phrases that are split across a line break.
-- Only local files can be saved.
+- Only local files can be saved and printed.
 - On Wayland, copied text is owned by Makula: without a clipboard manager it
   is no longer available after Makula quits.
 
