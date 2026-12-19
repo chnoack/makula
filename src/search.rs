@@ -17,7 +17,7 @@ pub const MAX_MATCHES: usize = 10_000;
 /// `(x1, y1, x2, y2)`.
 pub type Rect = (f64, f64, f64, f64);
 
-/// One match. (A list, so matches spanning lines can be added later.)
+/// One match: a rectangle per line it covers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
     pub rects: Vec<Rect>,
@@ -28,25 +28,67 @@ pub fn is_case_sensitive(query: &str) -> bool {
     query.chars().any(char::is_uppercase)
 }
 
-/// All matches of `query` on `page`, in reading order.
-///
-/// Matches across line breaks (`FindFlags::MULTILINE`) are not used: telling
-/// which rectangles belong together needs `find_get_match_continued()`, which
-/// reads poppler's extended rectangle data that poppler-rs does not copy, so
-/// it returns garbage. Each rectangle is therefore one match.
+/// All matches of `query` on `page`, in reading order. A match may run
+/// across line breaks: a space in the query matches one, and a word
+/// hyphenated at the end of a line matches without its hyphen.
 pub fn find_on_page(page: &Page, query: &str) -> Vec<Match> {
-    let mut flags = FindFlags::DEFAULT | FindFlags::IGNORE_DIACRITICS;
+    let mut flags = FindFlags::DEFAULT | FindFlags::IGNORE_DIACRITICS | FindFlags::MULTILINE;
     if is_case_sensitive(query) {
         flags |= FindFlags::CASE_SENSITIVE;
     }
     // poppler reports find results with a bottom-left origin.
     let (_, height) = page.size();
-    page.find_text_with_options(query, flags)
+    found(page, query, flags)
         .into_iter()
-        .map(|r| Match {
-            rects: vec![(r.x1(), height - r.y2(), r.x2(), height - r.y1())],
+        .map(|rects| Match {
+            rects: rects
+                .into_iter()
+                .map(|(x1, y1, x2, y2)| (x1, height - y2, x2, height - y1))
+                .collect(),
         })
         .collect()
+}
+
+/// poppler's matches as groups of rectangles, bottom-left origin.
+///
+/// Read through the C API: whether a match goes on in the next rectangle
+/// is kept in poppler's own rectangle data, which poppler-rs drops when
+/// it copies the rectangles.
+fn found(page: &Page, query: &str, flags: FindFlags) -> Vec<Vec<Rect>> {
+    use gtk::glib::translate::{IntoGlib, ToGlibPtr};
+    use poppler::ffi;
+
+    let mut matches = Vec::new();
+    let mut current: Vec<Rect> = Vec::new();
+    let query = std::ffi::CString::new(query.replace('\0', "")).unwrap_or_default();
+    // SAFETY: the list and its rectangles are ours, each freed once after
+    // it is read; poppler allocates them as its extended rectangles, as
+    // the `find_get_*` functions expect.
+    unsafe {
+        let list = ffi::poppler_page_find_text_with_options(
+            page.to_glib_none().0,
+            query.as_ptr(),
+            flags.into_glib(),
+        );
+        let mut node = list;
+        while !node.is_null() {
+            let rect = (*node).data as *mut ffi::PopplerRectangle;
+            if !rect.is_null() {
+                let r = &*rect;
+                current.push((r.x1, r.y1, r.x2, r.y2));
+                if ffi::poppler_rectangle_find_get_match_continued(rect) == 0 {
+                    matches.push(std::mem::take(&mut current));
+                }
+                ffi::poppler_rectangle_free(rect);
+            }
+            node = (*node).next;
+        }
+        gtk::glib::ffi::g_list_free(list);
+    }
+    if !current.is_empty() {
+        matches.push(current);
+    }
+    matches
 }
 
 /// A running or finished search over a document.
@@ -323,6 +365,47 @@ mod pdf_tests {
         page.selected_text(SelectionStyle::Glyph, &mut r)
             .map(|s| s.trim().to_owned())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn matches_run_across_line_breaks() {
+        let path =
+            std::env::temp_dir().join(format!("makula-search-{}-lines.pdf", std::process::id()));
+        let surface = cairo::PdfSurface::new(300.0, 400.0, &path).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        cr.set_font_size(14.0);
+        for (i, line) in ["the quick brown", "fox jumps over an exam-", "ple of text"]
+            .iter()
+            .enumerate()
+        {
+            cr.move_to(30.0, 50.0 + 20.0 * i as f64);
+            cr.show_text(line).unwrap();
+        }
+        cr.show_page().unwrap();
+        surface.finish();
+        let doc = open(&path);
+        let page = doc.page(0).unwrap();
+
+        let found = find_on_page(&page, "brown fox");
+        assert_eq!(found.len(), 1);
+        let texts: Vec<String> = found[0]
+            .rects
+            .iter()
+            .map(|&r| text_under(&page, r))
+            .collect();
+        assert_eq!(texts, ["brown", "fox"]);
+        // A rectangle per line, the second below the first.
+        assert!(found[0].rects[1].1 > found[0].rects[0].1);
+
+        let found = find_on_page(&page, "example");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rects.len(), 2);
+
+        // Matches on one line stay one rectangle.
+        let found = find_on_page(&page, "jumps");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rects.len(), 1);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

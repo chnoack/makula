@@ -26,7 +26,9 @@ Built with GTK 4, libadwaita and Poppler.
   (yellow, the current one orange) with a “3 of 17” count, and you can jump
   to the next or previous match, even after closing the field, turning
   pages and panning zoomed pages as needed. Smart case like vim: a query
-  with a capital letter is case-sensitive. Long documents are searched in
+  with a capital letter is case-sensitive. Phrases are found across line
+  breaks, and words hyphenated at the end of a line without their hyphen.
+  Long documents are searched in
   the background, starting at the current page. The search stops after
   10,000 matches (shown as “1 of 10000+”)
 - **Zoom** in steps from 10 % to 800 %, fit to page or fit to width (the
