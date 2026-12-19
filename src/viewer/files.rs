@@ -24,6 +24,7 @@ use super::document::{
 use crate::export::{self, Format};
 use crate::layout::Zoom;
 use crate::page::PageRef;
+use crate::positions;
 use crate::save::{self, SaveError, Signatures};
 use crate::selection::Selection;
 
@@ -109,16 +110,74 @@ impl Viewer {
         }
     }
 
-    /// Show `doc`, just opened, fitted to the window.
+    /// Show `doc`, just opened: where it was left last time, or else its
+    /// first page fitted to the window.
     fn show_opened(&self, doc: OpenDocument) {
+        // The file shown so far is left here.
+        self.remember_position();
+        let left = doc.file.path().and_then(|path| positions::recall(&path));
         {
             let mut state = self.0.state.borrow_mut();
-            state.zoom = Zoom::Fit;
+            state.zoom = left.map_or(Zoom::Fit, |l| l.zoom);
             state.pan = (0.0, 0.0);
+            state.restore = None;
         }
+        let position = left.and_then(|l| doc.pages.position_of(PageRef::own(l.page)));
         self.set_document(doc);
+        if let (Some(left), Some(position)) = (left, position) {
+            self.go_to(|_, _| position, 0.0);
+            self.0.state.borrow_mut().restore = Some((position, left.pan));
+            self.update_view();
+        }
         self.0.stack.set_visible_child_name("document");
         self.0.canvas.grab_focus();
+    }
+
+    /// Where the document's file is shown now, to open it there again.
+    /// None for pages of other files, which are not saved into it yet.
+    fn position_left(&self) -> Option<(std::path::PathBuf, positions::Position)> {
+        let layout = self.layout();
+        let state = self.0.state.borrow();
+        let doc = state.doc.as_ref()?;
+        if doc.current.file != 0 {
+            return None;
+        }
+        let pan = match (layout, state.restore) {
+            // Not scrolled there yet: as it was.
+            (_, Some((_, pan))) => pan,
+            (Some(l), None) if l.scale > 0.0 => (l.pan_x / l.scale, l.pan_y / l.scale),
+            _ => (0.0, 0.0),
+        };
+        let position = positions::Position {
+            page: doc.current.index,
+            zoom: state.zoom,
+            pan,
+        };
+        Some((doc.file.path()?, position))
+    }
+
+    /// Remember where the document's file is shown now.
+    pub(super) fn remember_position(&self) {
+        if let Some((path, position)) = self.position_left() {
+            positions::store(&path, position);
+        }
+    }
+
+    /// Scroll to where the file was left, once the canvas has its size.
+    pub(super) fn restore_pan(&self) {
+        if self.0.canvas.width() <= 0 {
+            return;
+        }
+        let Some((position, (x, y))) = self.0.state.borrow_mut().restore.take() else {
+            return;
+        };
+        if self.current_page() != Some(position) {
+            return;
+        }
+        if let Some(layout) = self.layout() {
+            self.0.state.borrow_mut().pan = (x * layout.scale, y * layout.scale);
+            self.0.canvas.queue_draw();
+        }
     }
 
     /// Ask for the password of the encrypted PDF `name`, then call `then`

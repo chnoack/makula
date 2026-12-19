@@ -22,6 +22,7 @@ mod markup;
 mod ocr;
 mod outline;
 mod page;
+mod positions;
 mod redact;
 mod render;
 mod rotation;

@@ -57,6 +57,9 @@ struct State {
     scroll_acc: f64,
     zoom: Zoom,
     pan: (f64, f64),
+    /// The page (position) a file was left at and its scroll offsets in
+    /// points, to scroll to once the canvas has its size.
+    restore: Option<(i32, (f64, f64))>,
     /// Last known pointer position, for the cursor shape.
     pointer: Option<(f64, f64)>,
     /// The zoom scale when a pinch gesture began, scaled by its delta.
@@ -328,6 +331,7 @@ impl Viewer {
             };
             let decision = viewer.confirm_close();
             if decision == glib::Propagation::Proceed {
+                viewer.remember_position();
                 owner.take();
             }
             decision
@@ -577,6 +581,7 @@ impl Viewer {
 
     /// Sync title, actions, footer and sidebar with the state.
     fn refresh(&self) {
+        self.restore_pan();
         self.refresh_widgets();
         let current = self.current_page();
         if let Some(index) = current {

@@ -44,6 +44,10 @@ Built with GTK 4, libadwaita and Poppler.
 - **Saving** writes changes (page rotations, deletions and the new page
   order) back into the PDF, only if there are any. The title shows “Edited”
   while changes are pending, and closing or quitting asks whether to save
+- **Reopens where you left off**: each file opens again at the page,
+  zoom and scroll position it was left at. The last 1000 files are kept in
+  `~/.local/state/makula/positions` (or under `$XDG_STATE_HOME`); delete
+  that file to forget them
 - **Printing** with the system's print dialog: each page fitted to the
   paper, landscape pages in landscape, and the changes not yet saved
   (redactions too) printed as they will be saved
