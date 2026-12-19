@@ -118,7 +118,7 @@ impl State {
 
     fn page_size(&self, page: PageRef) -> Option<(f64, f64)> {
         let files = self.files.borrow();
-        Some(files.get(page.file)?.page(page.index)?.size())
+        Some(crate::page::poppler_page(files.get(page.file)?, page.index)?.size())
     }
 }
 

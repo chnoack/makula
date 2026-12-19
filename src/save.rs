@@ -748,8 +748,7 @@ impl Originals<'_> {
                 .map_err(|e| format!("Could not render a page: {}", e.message()))?;
             entry.insert(file);
         }
-        self.files[&page.file]
-            .page(page.index)
+        crate::page::poppler_page(&self.files[&page.file], page.index)
             .ok_or_else(|| format!("Page {} not found", page.index + 1))
     }
 }

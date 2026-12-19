@@ -71,8 +71,7 @@ pub fn export(
         .map_err(|e| e.message().to_owned())?;
     let files = file_names(target, pages.len());
     for (&position, file) in pages.iter().zip(&files) {
-        let page = document
-            .page(position)
+        let page = crate::page::poppler_page(&document, position)
             .ok_or_else(|| format!("Page {} not found", position + 1))?;
         let (width, height, pixels) = render(&page, dpi / 72.0)?;
         let bytes = match format {

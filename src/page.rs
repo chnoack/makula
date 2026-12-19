@@ -3,6 +3,15 @@
 use std::fmt;
 use std::str::FromStr;
 
+/// Page `index` of `document`, if it has one: asked for a page it does not
+/// have, poppler complains on the terminal before it returns none.
+pub fn poppler_page(document: &poppler::Document, index: i32) -> Option<poppler::Page> {
+    (0..document.n_pages())
+        .contains(&index)
+        .then(|| document.page(index))
+        .flatten()
+}
+
 /// A page of one of the files that make up a document: file 0 is the
 /// document's own file, the others were imported into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]

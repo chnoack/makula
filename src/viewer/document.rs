@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::highlight::Highlight;
 use crate::markup::Markup;
 use crate::ocr;
-use crate::page::PageRef;
+use crate::page::{PageRef, poppler_page};
 use crate::redact::Redaction;
 use crate::rotation::Rotation;
 use crate::save::{Edits, Import};
@@ -285,9 +285,9 @@ impl OpenDocument {
         if let Some((twin, pages)) = &self.twin
             && let Some((_, index)) = pages.iter().find(|(p, _)| *p == page)
         {
-            return twin.page(*index);
+            return poppler_page(twin, *index);
         }
-        self.file(page.file)?.page(page.index)
+        poppler_page(self.file(page.file)?, page.index)
     }
 
     /// Rebuild the text twin from the text recognized, without the words
@@ -298,7 +298,7 @@ impl OpenDocument {
         for (page, found) in self.latest_ocr() {
             let Some(size) = self
                 .file(page.file)
-                .and_then(|f| f.page(page.index))
+                .and_then(|f| poppler_page(f, page.index))
                 .map(|p| p.size())
             else {
                 continue;

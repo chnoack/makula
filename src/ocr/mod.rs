@@ -284,7 +284,7 @@ fn render_job(
     }
     let page = opened[file]
         .as_ref()
-        .and_then(|d| d.page(job.page.index))
+        .and_then(|d| crate::page::poppler_page(d, job.page.index))
         .ok_or_else(|| format!("Page {} not found", job.page.index + 1))?;
     page_image(&page, &job.redactions)
 }

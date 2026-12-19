@@ -398,7 +398,7 @@ fn pages_to_recognize(
         .map(|page| {
             let has_text = doc
                 .file(page.file)
-                .and_then(|f| f.page(page.index))
+                .and_then(|f| crate::page::poppler_page(f, page.index))
                 .and_then(|p| p.text())
                 .is_some_and(|text| !text.trim().is_empty());
             (page, has_text)

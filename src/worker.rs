@@ -127,7 +127,7 @@ impl Worker {
                 // Recognized text to search instead, and its pages.
                 let mut twin: Option<(poppler::Document, Vec<(PageRef, i32)>)> = None;
                 let page = |files: &[Option<poppler::Document>], page: PageRef| {
-                    files.get(page.file)?.as_ref()?.page(page.index)
+                    crate::page::poppler_page(files.get(page.file)?.as_ref()?, page.index)
                 };
                 for job in queue {
                     // A dropped reply means nobody waits for the result any more.
@@ -157,7 +157,7 @@ impl Worker {
                         } => {
                             let in_twin = twin.as_ref().and_then(|(document, pages)| {
                                 let (_, index) = pages.iter().find(|(p, _)| *p == target)?;
-                                document.page(*index)
+                                crate::page::poppler_page(document, *index)
                             });
                             let matches = in_twin
                                 .or_else(|| page(&files, target))
