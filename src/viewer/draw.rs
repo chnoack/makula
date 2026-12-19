@@ -10,6 +10,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{cairo, glib};
 
+use super::tool::Tool;
 use super::{OpenDocument, State, Viewer};
 use crate::highlight::Highlight;
 use crate::layout::PageLayout;
@@ -18,6 +19,7 @@ use crate::page::PageRef;
 use crate::redact::Redaction;
 use crate::render::device_scale;
 use crate::rotation::Rotation;
+use crate::signature;
 use crate::worker::{Bitmap, Pending, Poll, RenderRequest, Worker};
 
 /// Delay before re-rendering a page at full quality after a resize.
@@ -287,6 +289,12 @@ impl Viewer {
             cr.transform(rotation.matrix(w, h));
             cr.set_line_width(markup::BORDER_WIDTH);
             for markup in marked {
+                if markup.is_signature() {
+                    if let Some(ink) = &markup.ink {
+                        signature::draw(cr, ink, markup.rect, markup.color, 1.0);
+                    }
+                    continue;
+                }
                 let [x1, y1, x2, y2] = markup.rect;
                 let [r, g, b] = markup.color;
                 cr.rectangle(x1, y1, x2 - x1, y2 - y1);
@@ -306,6 +314,64 @@ impl Viewer {
                 cr.stroke().ok();
             }
             cr.restore().ok();
+        }
+
+        // ---- the placed signature pointed at or dragged: a frame, with
+        // handles at the corners to resize it ----
+        let framed = state.sign_edit.map(|e| e.grab.index).or(state.sign_hover);
+        if current
+            && let Some((page_ref, markup)) = framed.and_then(|i| doc.markups.get(i))
+            && *page_ref == index
+            && markup.is_signature()
+        {
+            let (w, h) = page.size();
+            cr.save().ok();
+            cr.translate(layout.x, layout.y);
+            cr.scale(layout.scale, layout.scale);
+            cr.transform(rotation.matrix(w, h));
+            let px = 1.0 / layout.scale;
+            let [x1, y1, x2, y2] = markup.rect;
+            cr.set_line_width(px);
+            cr.set_dash(&[4.0 * px, 3.0 * px], 0.0);
+            cr.set_source_rgba(0.2, 0.4, 0.8, 0.9);
+            cr.rectangle(x1, y1, x2 - x1, y2 - y1);
+            cr.stroke().ok();
+            cr.set_dash(&[], 0.0);
+            for (cx, cy) in signature::corners(markup.rect) {
+                let r = 4.0 * px;
+                cr.rectangle(cx - r, cy - r, 2.0 * r, 2.0 * r);
+                cr.set_source_rgb(1.0, 1.0, 1.0);
+                cr.fill_preserve().ok();
+                cr.set_source_rgba(0.2, 0.4, 0.8, 0.9);
+                cr.stroke().ok();
+            }
+            cr.restore().ok();
+        }
+
+        // ---- the signature being placed: over the area dragged, or
+        // following the pointer, faint until it is placed ----
+        if current
+            && state.tool == Tool::Sign
+            && let Some(signature) = &state.signature
+        {
+            let ends = state.sign_drag.or_else(|| {
+                let (x, y) = state.pointer?;
+                layout
+                    .contains(x, y)
+                    .then(|| doc.to_page(layout.to_page(x, y)))
+                    .map(|p| (p, p))
+            });
+            if let Some((a, b)) = ends {
+                let size = page.size();
+                let width = state.sign_width.unwrap_or(signature::PLACED_WIDTH);
+                let rect = signature.placed(a, b, width, size);
+                cr.save().ok();
+                cr.translate(layout.x, layout.y);
+                cr.scale(layout.scale, layout.scale);
+                cr.transform(rotation.matrix(size.0, size.1));
+                signature::draw(cr, &signature.ink, rect, signature::INKS[0].1, 0.5);
+                cr.restore().ok();
+            }
         }
 
         // ---- selection highlight (multiplied, so text stays crisp) ----

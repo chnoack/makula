@@ -81,6 +81,18 @@ Built with GTK 4, libadwaita and Poppler.
   that, never run. Fields show their new values at once, `u` undoes them, and saving writes them into the file as an update
   appended to it, so signatures stay valid. Fields of pages inserted from
   other files are not filled in
+- **Signing** (`e`, or `E` for a new signature): your handwritten signature, drawn once on a pad
+  with the mouse, a touchpad or a pen, or loaded from a picture (PNG,
+  JPEG, TIFF; a scan or a photo will do: its paper is left out and the
+  ink cropped), and kept for later documents (in
+  `~/.local/share/makula/`, readable only by you). A click
+  places it (as wide as the last one), a drag fits it into an area;
+  until saved, dragging it moves it, dragging a corner resizes it, and a
+  click on it changes its ink (blue or black), draws a new one, or
+  deletes it. It is
+  saved on the page, as vector strokes or as an image in the ink's
+  color, appended to the file. A visible
+  signature only, not a digital (certificate) one
 - **Attachments**: files embedded in a PDF (an e-invoice's XML, say) are
   listed in the sidebar with their size and description, and each can be
   saved to a file. A toast says when a document has any. Makula never
@@ -128,6 +140,8 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `Esc`                     | Close the search field, then the thumbnails; then clear the selection and search highlights |
 | `o`                       | Open a document or an image (also `Ctrl+O`)                  |
 | `t`                       | Recognize text (OCR) with Tesseract                          |
+| `e`                       | Sign: click where your signature goes, or drag the area it fills |
+| `E`                       | Sign with a new signature: draw or load one in place of the one kept, then place it |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
 | `S`                       | Save As: new name / folder, optional password, or pages as PNG / JPEG XL images (also `Ctrl+Shift+S`) |
 | `p`, `Ctrl+P`             | Print, with the changes not yet saved as they will be saved  |
@@ -143,6 +157,8 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | Click on the page        | Clear the selection                                      |
 | Click a link             | Follow it: to a page of the document, or open a web or mail address; its tooltip shows where it leads |
 | Click a form field       | Tick it, choose it, or type into it (Enter keeps it, Esc does not) |
+| Click a signature        | Change its ink, draw a new one, or delete it (until saved) |
+| Drag a signature         | Move it; by a corner, resize it (until saved)            |
 | Scroll                   | Turn pages; pan when zoomed in (a wheel turns the page at the edge) |
 | Shift + wheel            | Pan sideways when zoomed in                              |
 | Ctrl (Cmd) + scroll, pinch | Zoom around the pointer                                |

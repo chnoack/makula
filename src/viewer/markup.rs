@@ -233,16 +233,25 @@ impl Viewer {
     /// Open the popover to edit the already-drawn markup at `index`,
     /// pre-filled with its current text, so its color or text can still be
     /// changed, or it can be deleted.
-    fn edit_markup(&self, index: usize) {
-        let text = {
+    pub(super) fn edit_markup(&self, index: usize) {
+        let (text, signature) = {
             let state = self.0.state.borrow();
-            state
+            let markup = state
                 .doc
                 .as_ref()
                 .and_then(|doc| doc.markups.get(index))
-                .map(|(_, markup)| markup.text.clone())
+                .map(|(_, markup)| markup);
+            (
+                markup.map(|m| m.text.clone()),
+                markup.is_some_and(Markup::is_signature),
+            )
         };
         self.0.state.borrow_mut().pending_markup = Some(index);
+        // A signature has its own colors, and no text.
+        if signature {
+            self.show_signature_popover();
+            return;
+        }
         if let Some(text) = text {
             self.0.markup_text_view.buffer().set_text(&text);
         }

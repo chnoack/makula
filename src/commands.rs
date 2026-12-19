@@ -36,6 +36,8 @@ pub enum Command {
     InsertPages,
     Redact,
     Markup,
+    Sign,
+    NewSignature,
     Undo,
     Search,
     SearchNext,
@@ -320,6 +322,22 @@ pub const COMMANDS: &[CommandInfo] = &[
         footer: Some(("a", "Annotate")),
     },
     CommandInfo {
+        command: Command::Sign,
+        action: "sign",
+        group: Group::Pages,
+        description: "Sign: click where your signature goes, or drag the area it fills (drawn once, then kept); until saved, drag it to move it, drag a corner to resize it, click it to recolor, redraw or delete it",
+        keys: &["e"],
+        footer: Some(("e", "Sign")),
+    },
+    CommandInfo {
+        command: Command::NewSignature,
+        action: "new-signature",
+        group: Group::Pages,
+        description: "Sign with a new signature: draw or load one in place of the one kept, then place it",
+        keys: &["E"],
+        footer: None,
+    },
+    CommandInfo {
         command: Command::Undo,
         action: "undo",
         group: Group::Pages,
@@ -552,6 +570,8 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::i | Key::Insert | Key::KP_Insert => Some(InsertPages),
         Key::x => Some(Redact),
         Key::a => Some(Markup),
+        Key::e => Some(Sign),
+        Key::E => Some(NewSignature),
         Key::u => Some(Undo),
         Key::plus | Key::equal | Key::KP_Add => Some(ZoomIn),
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
@@ -731,6 +751,8 @@ mod tests {
         assert_eq!(for_key(Key::Insert, none), Some(Command::InsertPages));
         assert_eq!(for_key(Key::x, none), Some(Command::Redact));
         assert_eq!(for_key(Key::a, none), Some(Command::Markup));
+        assert_eq!(for_key(Key::e, none), Some(Command::Sign));
+        assert_eq!(for_key(Key::E, none), Some(Command::NewSignature));
         assert_eq!(for_key(Key::u, none), Some(Command::Undo));
         assert_eq!(for_key(Key::z, primary_modifier()), Some(Command::Undo));
     }
@@ -787,6 +809,8 @@ mod tests {
             Command::InsertPages,
             Command::Redact,
             Command::Markup,
+            Command::Sign,
+            Command::NewSignature,
             Command::Undo,
             Command::Search,
             Command::SearchNext,

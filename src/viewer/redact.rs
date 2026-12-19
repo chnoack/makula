@@ -32,12 +32,14 @@ impl Viewer {
             state.tool = tool;
             state.redact_drag = None;
             state.markup_drag = None;
+            state.sign_drag = None;
             if tool.draws() {
                 state.selection = Selection::None;
                 state.drag = None;
             }
         }
         self.0.markup_popover.popdown();
+        self.0.signature_popover.popdown();
         let cursor = if tool.draws() { "crosshair" } else { "default" };
         self.0.canvas.set_cursor_from_name(Some(cursor));
         self.update_view();
@@ -52,6 +54,7 @@ impl Viewer {
             state.tool = state.tool.used();
             state.redact_drag = None;
             state.markup_drag = None;
+            state.sign_drag = None;
         }
         self.0.canvas.set_cursor_from_name(Some("default"));
     }

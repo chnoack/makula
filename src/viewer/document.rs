@@ -589,6 +589,14 @@ impl OpenDocument {
         }
     }
 
+    /// Put `markup` in place of the one at `index` (as returned by
+    /// `mark_up`): a signature drawn anew.
+    pub(super) fn replace_markup(&mut self, index: usize, markup: Markup) {
+        if let Some((_, placed)) = self.markups.get_mut(index) {
+            *placed = markup;
+        }
+    }
+
     /// Set the text of the markup at `index` (as returned by `mark_up`),
     /// same as `recolor_markup`.
     pub(super) fn set_markup_text(&mut self, index: usize, text: String) {
@@ -1427,6 +1435,7 @@ pub(super) mod insert_tests {
                 rect: area,
                 color: markup::DEFAULT_COLOR,
                 text: String::new(),
+                ink: None,
             },
         );
         let blue = [0.15, 0.4, 0.85];
@@ -1441,6 +1450,7 @@ pub(super) mod insert_tests {
                 rect: beta,
                 color: markup::DEFAULT_COLOR,
                 text: String::new(),
+                ink: None,
             },
         );
         // No longer the last one added, but still editable by clicking it
@@ -1553,6 +1563,7 @@ pub(super) mod insert_tests {
                 rect: a_rect,
                 color: markup::DEFAULT_COLOR,
                 text: String::new(),
+                ink: None,
             },
         );
         doc.show(PageRef::own(1));
@@ -1563,6 +1574,7 @@ pub(super) mod insert_tests {
                 rect: b_rect,
                 color: markup::DEFAULT_COLOR,
                 text: String::new(),
+                ink: None,
             },
         );
 

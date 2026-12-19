@@ -20,6 +20,7 @@ use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream,
 use crate::redact::core_fonts;
 use crate::redact::space::{PageSpace, page_box};
 use crate::save::{inherited, inherited_rotation};
+use crate::signature::{self, Coverage, Ink, Segment, Signature};
 
 /// A rectangle marked on a page, in the page coordinates poppler uses:
 /// points from the top-left corner of the page as its file shows it (with
@@ -33,6 +34,10 @@ pub struct Markup {
     /// A label centered inside the rectangle; empty for none. `\n` starts a
     /// new line, each one centered on its own within the block.
     pub text: String,
+    /// A signature's ink, stretched over `rect` (see `crate::signature`):
+    /// then it is drawn as ink alone, with no border, fill or text. `None`
+    /// for a marked area.
+    pub ink: Option<Ink>,
 }
 
 impl Markup {
@@ -43,7 +48,23 @@ impl Markup {
             rect: [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)],
             color,
             text: String::new(),
+            ink: None,
         }
+    }
+
+    /// `signature` placed in `rect`, in `color`.
+    pub fn signature(signature: &Signature, rect: [f64; 4], color: [f64; 3]) -> Self {
+        Self {
+            rect,
+            color,
+            text: String::new(),
+            ink: Some(signature.ink.clone()),
+        }
+    }
+
+    /// Whether it is a signature rather than a marked area.
+    pub fn is_signature(&self) -> bool {
+        self.ink.is_some()
     }
 
     pub fn width(&self) -> f64 {
@@ -82,6 +103,7 @@ pub const FILL_ALPHA: f64 = 0.12;
 /// and its current `/Contents`, flattened to the list to append to.
 pub(crate) struct Existing {
     gs_names: BTreeSet<Vec<u8>>,
+    xobject_names: BTreeSet<Vec<u8>>,
     pub(crate) font_names: BTreeSet<Vec<u8>>,
     pub(crate) contents: Vec<Object>,
 }
@@ -102,6 +124,7 @@ fn resource_names(doc: &Document, page: ObjectId, key: &[u8]) -> BTreeSet<Vec<u8
 impl Existing {
     pub(crate) fn of(doc: &Document, page: ObjectId) -> Self {
         let gs_names = resource_names(doc, page, b"ExtGState");
+        let xobject_names = resource_names(doc, page, b"XObject");
         let font_names = resource_names(doc, page, b"Font");
         let contents = match doc
             .get_dictionary(page)
@@ -118,6 +141,7 @@ impl Existing {
         };
         Self {
             gs_names,
+            xobject_names,
             font_names,
             contents,
         }
@@ -309,16 +333,28 @@ fn content_bytes(
     space: &PageSpace,
     gs_name: &str,
     font_name: Option<&str>,
+    pictures: &[String],
     markups: &[Markup],
 ) -> Vec<u8> {
     let mut out = format!("q /{gs_name} gs\n{BORDER_WIDTH:.4} w\n").into_bytes();
-    for markup in markups {
+    for markup in markups.iter().filter(|m| !m.is_signature()) {
         let [r, g, b] = markup.color;
         out.extend(format!("{r:.4} {g:.4} {b:.4} rg\n{r:.4} {g:.4} {b:.4} RG\n").into_bytes());
         let [x1, y1, x2, y2] = space.to_user_rect(markup.rect);
         out.extend(format!("{x1:.4} {y1:.4} {:.4} {:.4} re B\n", x2 - x1, y2 - y1).into_bytes());
     }
     out.extend(b"Q\n");
+    let mut pictures = pictures.iter();
+    for markup in markups {
+        match &markup.ink {
+            Some(Ink::Strokes(strokes)) => out.extend(ink_bytes(space, markup, strokes)),
+            Some(Ink::Picture(_)) => {
+                let name = pictures.next().expect("a name for each picture");
+                out.extend(picture_bytes(space, markup.rect, name));
+            }
+            None => {}
+        }
+    }
     for markup in markups {
         if markup.text.is_empty() {
             continue;
@@ -336,6 +372,97 @@ fn content_bytes(
         ));
     }
     out
+}
+
+/// The content stroking a signature's ink, in its color, mapped from its
+/// rectangle through `space` into user space.
+fn ink_bytes(space: &PageSpace, markup: &Markup, strokes: &[Vec<(f64, f64)>]) -> Vec<u8> {
+    let [r, g, b] = markup.color;
+    let width = signature::pen_width(markup.height());
+    let mut out = format!("q\n{r:.4} {g:.4} {b:.4} RG\n{width:.4} w 1 J 1 j\n").into_bytes();
+    let to_user = |p| space.to_user(signature::in_rect(markup.rect)(p));
+    for stroke in strokes {
+        for segment in signature::path(stroke, to_user) {
+            let op = match segment {
+                Segment::Move((x, y)) => format!("{x:.3} {y:.3} m\n"),
+                Segment::Line((x, y)) => format!("{x:.3} {y:.3} l\n"),
+                Segment::Curve(a, b, c) => format!(
+                    "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c\n",
+                    a.0, a.1, b.0, b.1, c.0, c.1
+                ),
+            };
+            out.extend(op.into_bytes());
+        }
+        out.extend(b"S\n");
+    }
+    out.extend(b"Q\n");
+    out
+}
+
+/// The content drawing the image XObject `name` (a picture's signature)
+/// over `rect`, mapped through `space` into user space: upright on the
+/// page as it is shown, whatever its own rotation.
+fn picture_bytes(space: &PageSpace, [x1, y1, x2, y2]: [f64; 4], name: &str) -> Vec<u8> {
+    // An image's unit square starts at its bottom left.
+    let origin = space.to_user((x1, y2));
+    let right = space.to_user((x2, y2));
+    let up = space.to_user((x1, y1));
+    format!(
+        "q\n{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} cm\n/{name} Do\nQ\n",
+        right.0 - origin.0,
+        right.1 - origin.1,
+        up.0 - origin.0,
+        up.1 - origin.1,
+        origin.0,
+        origin.1
+    )
+    .into_bytes()
+}
+
+/// A picture's signature as an image in `color`, seen through its
+/// coverage as a soft mask: the image's stream, and its mask's, to add as
+/// the image's `/SMask`.
+fn picture_streams(coverage: &Coverage, color: [f64; 3]) -> (Stream, Stream) {
+    let size = |doc: Dictionary| {
+        let mut doc = doc;
+        doc.set("Type", "XObject");
+        doc.set("Subtype", "Image");
+        doc.set("Width", coverage.width as i64);
+        doc.set("Height", coverage.height as i64);
+        doc.set("BitsPerComponent", 8);
+        doc
+    };
+    let rgb = color.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
+    let ink = rgb.repeat(coverage.width * coverage.height);
+    let mut image = Stream::new(size(dictionary! { "ColorSpace" => "DeviceRGB" }), ink);
+    let mut mask = Stream::new(
+        size(dictionary! { "ColorSpace" => "DeviceGray" }),
+        coverage.data.clone(),
+    );
+    let _ = image.compress();
+    let _ = mask.compress();
+    (image, mask)
+}
+
+/// The names to give the pictures among `markups`, one each, avoiding
+/// those `existing` takes.
+fn picture_names<'a>(
+    markups: &'a [Markup],
+    existing: &Existing,
+) -> Vec<(String, &'a Coverage, [f64; 3])> {
+    let mut taken = existing.xobject_names.clone();
+    markups
+        .iter()
+        .filter_map(|m| match &m.ink {
+            Some(Ink::Picture(coverage)) => Some((coverage.as_ref(), m.color)),
+            _ => None,
+        })
+        .map(|(coverage, color)| {
+            let name = unique_name("MakulaSig", &taken);
+            taken.insert(name.clone().into_bytes());
+            (name, coverage, color)
+        })
+        .collect()
 }
 
 /// The page's size as poppler would show it (its crop or media box, turned
@@ -423,7 +550,18 @@ pub fn apply_incremental(
         None
     };
 
-    let stream_bytes = content_bytes(&space, &gs_name, font_name.as_deref(), markups);
+    let mut pictures = Vec::new();
+    for (name, coverage, color) in picture_names(markups, &existing) {
+        let (mut image, mask) = picture_streams(coverage, color);
+        let mask_id = doc.new_document.add_object(mask);
+        image.dict.set("SMask", mask_id);
+        let image_id = doc.new_document.add_object(image);
+        doc.add_xobject(page_id, name.clone(), image_id)
+            .map_err(|e| e.to_string())?;
+        pictures.push(name);
+    }
+
+    let stream_bytes = content_bytes(&space, &gs_name, font_name.as_deref(), &pictures, markups);
     let mut stream = Stream::new(Dictionary::new(), stream_bytes);
     let _ = stream.compress();
     let content_id = doc.new_document.add_object(stream);
@@ -516,7 +654,23 @@ pub fn apply_rewrite(
         None
     };
 
-    let stream_bytes = content_bytes(&space, &gs_name, font_name.as_deref(), markups);
+    let mut pictures = Vec::new();
+    let named = picture_names(markups, &existing);
+    if !named.is_empty() {
+        let xobjects = own_dict(doc, resources, "XObject", None)?;
+        for (name, coverage, color) in named {
+            let (mut image, mask) = picture_streams(coverage, color);
+            let mask_id = doc.add_object(mask);
+            image.dict.set("SMask", mask_id);
+            let image_id = doc.add_object(image);
+            doc.get_dictionary_mut(xobjects)
+                .map_err(|e| e.to_string())?
+                .set(name.clone(), image_id);
+            pictures.push(name);
+        }
+    }
+
+    let stream_bytes = content_bytes(&space, &gs_name, font_name.as_deref(), &pictures, markups);
     let mut stream = Stream::new(Dictionary::new(), stream_bytes);
     let _ = stream.compress();
     let content_id = doc.add_object(stream);
@@ -653,6 +807,138 @@ mod tests {
         let rendered = open(&doc);
         assert_eq!(rendered.n_pages(), 1);
         assert_eq!(rendered.page(0).unwrap().text().unwrap().trim(), "Hello");
+    }
+
+    /// The color of each pixel of `doc`'s first page, 300 × 400, rendered
+    /// on white.
+    fn pixels(doc: &poppler::Document) -> impl Fn(usize, usize) -> (u8, u8, u8) {
+        let page = doc.page(0).unwrap();
+        let mut surface =
+            gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, 300, 400).unwrap();
+        {
+            let cr = gtk::cairo::Context::new(&surface).unwrap();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.paint().unwrap();
+            page.render(&cr);
+        }
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap().to_vec();
+        // BGRx: blue is the first byte.
+        move |x, y| {
+            let at = y * stride + x * 4;
+            (data[at + 2], data[at + 1], data[at])
+        }
+    }
+
+    /// A picture's signature: ink on its left half, none on its right.
+    fn picture_markup() -> Markup {
+        let data = (0..10)
+            .flat_map(|_| (0..40).map(|x| if x < 20 { 255 } else { 0 }))
+            .collect();
+        let signature = Signature {
+            ink: Ink::Picture(std::sync::Arc::new(Coverage {
+                width: 40,
+                height: 10,
+                data,
+            })),
+            aspect: 4.0,
+        };
+        Markup::signature(
+            &signature,
+            [100.0, 100.0, 200.0, 125.0],
+            signature::INKS[0].1,
+        )
+    }
+
+    fn assert_picture_drawn(pixel: impl Fn(usize, usize) -> (u8, u8, u8)) {
+        let (r, g, b) = pixel(120, 112);
+        assert!(b > r + 60 && r < 60, "ink: {:?}", (r, g, b));
+        assert_eq!(pixel(180, 112), (255, 255, 255), "no ink: the paper shows");
+        assert_eq!(pixel(120, 95), (255, 255, 255), "above it");
+    }
+
+    #[test]
+    fn a_pictures_signature_is_drawn_through_its_mask() {
+        let (mut doc, page) = sample();
+        apply_rewrite(&mut doc, page, (300.0, 400.0), &[picture_markup()]).unwrap();
+        assert_picture_drawn(pixels(&open(&doc)));
+        let xobjects = doc
+            .get_dictionary(page)
+            .and_then(|p| p.get(b"Resources"))
+            .and_then(Object::as_reference)
+            .and_then(|r| doc.get_dictionary(r))
+            .and_then(|r| r.get(b"XObject"))
+            .and_then(Object::as_reference)
+            .and_then(|r| doc.get_dictionary(r))
+            .unwrap();
+        assert!(xobjects.has(b"MakulaSig"));
+    }
+
+    #[test]
+    fn a_pictures_signature_is_appended() {
+        let (doc, page) = sample();
+        let mut bytes = Vec::new();
+        doc.clone().save_to(&mut bytes).unwrap();
+        let mut incremental = IncrementalDocument::create_from(bytes.clone(), doc.clone());
+        apply_incremental(
+            &mut incremental,
+            &doc,
+            page,
+            (300.0, 400.0),
+            &[picture_markup()],
+        )
+        .unwrap();
+        let mut saved = Vec::new();
+        incremental.save_to(&mut saved).unwrap();
+        assert!(saved.starts_with(&bytes));
+        let rendered =
+            poppler::Document::from_bytes(&glib::Bytes::from_owned(saved), None).unwrap();
+        assert_picture_drawn(pixels(&rendered));
+    }
+
+    #[test]
+    fn a_signature_is_drawn_as_ink_alone() {
+        let (mut doc, page) = sample();
+        let signature = Signature {
+            ink: Ink::Strokes(vec![vec![(0.0, 0.5), (0.5, 0.4), (1.0, 0.5)]]),
+            aspect: 5.0,
+        };
+        let ink = signature::INKS[0].1;
+        let markup = Markup::signature(&signature, [100.0, 180.0, 200.0, 240.0], ink);
+        assert!(markup.is_signature());
+        apply_rewrite(&mut doc, page, (300.0, 400.0), &[markup]).unwrap();
+
+        let rendered = open(&doc);
+        let page = rendered.page(0).unwrap();
+        let mut surface =
+            gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, 300, 400).unwrap();
+        {
+            let cr = gtk::cairo::Context::new(&surface).unwrap();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.paint().unwrap();
+            page.render(&cr);
+        }
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap();
+        // BGRx: blue is the first byte.
+        let pixel = |x: usize, y: usize| {
+            let at = y * stride + x * 4;
+            (data[at + 2], data[at + 1], data[at])
+        };
+        // Ink across the middle, curving through the midpoints…
+        let (r, g, b) = pixel(102, 210);
+        assert!(
+            b > r && r < 100 && g < 120,
+            "ink at the start: {:?}",
+            (r, g, b)
+        );
+        assert!(
+            (195..215).any(|y| pixel(150, y).0 < 100),
+            "ink in the middle"
+        );
+        // …and nothing around it: no border, no fill.
+        assert_eq!(pixel(100, 180), (255, 255, 255));
+        assert_eq!(pixel(150, 235), (255, 255, 255));
     }
 
     #[test]

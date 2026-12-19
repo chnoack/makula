@@ -36,6 +36,7 @@ mod ocr;
 mod present;
 mod print;
 mod redact;
+mod sign;
 mod tool;
 
 use canvas::{ClickTracker, Drag};
@@ -87,6 +88,19 @@ struct State {
     /// The markup just drawn, waiting for a color choice in the popover
     /// (its index in `OpenDocument::markups`).
     pending_markup: Option<usize>,
+    /// Your signature, once kept or drawn.
+    signature: Option<crate::signature::Signature>,
+    /// The area the signature is being placed over: its corners in page
+    /// points.
+    sign_drag: Option<((f64, f64), (f64, f64))>,
+    /// The width the last signature was placed or resized to, in points:
+    /// the next one is placed as wide.
+    sign_width: Option<f64>,
+    /// A placed signature being moved or resized.
+    sign_edit: Option<sign::SignEdit>,
+    /// The placed signature under the pointer, framed to show it can be
+    /// moved and resized (its index in `OpenDocument::markups`).
+    sign_hover: Option<usize>,
 }
 
 /// The window's widgets and state, shared by all signal handlers.
@@ -108,6 +122,9 @@ struct Inner {
     /// `Viewer::setup_markup_popover`) so editing an already-drawn markup
     /// can fill it with that markup's current text before showing it.
     markup_text_view: gtk::TextView,
+    /// Shown by a signature just placed, or clicked: its ink colors, a
+    /// new signature, and delete.
+    signature_popover: gtk::Popover,
     toasts: adw::ToastOverlay,
     footer: Footer,
     split: adw::OverlaySplitView,
@@ -248,6 +265,9 @@ impl Viewer {
         let markup_popover = gtk::Popover::new();
         markup_popover.set_parent(&canvas);
         markup_popover.set_autohide(true);
+        let signature_popover = gtk::Popover::new();
+        signature_popover.set_parent(&canvas);
+        signature_popover.set_autohide(true);
 
         // Popovers attached with `set_parent` must be detached before the
         // canvas is freed, or GTK warns when the window closes.
@@ -260,6 +280,7 @@ impl Viewer {
             let popovers = [
                 context_menu.clone().upcast::<gtk::Widget>(),
                 markup_popover.clone().upcast(),
+                signature_popover.clone().upcast(),
                 field_popover.clone().upcast(),
             ];
             move |_| popovers.iter().for_each(|p| p.unparent())
@@ -282,6 +303,7 @@ impl Viewer {
             context_menu,
             markup_popover,
             markup_text_view,
+            signature_popover,
             toasts,
             footer,
             split,
@@ -358,6 +380,7 @@ impl Viewer {
         viewer.setup_keyboard();
         viewer.setup_canvas();
         viewer.setup_markup_popover();
+        viewer.setup_signature_popover();
         viewer.setup_field_editor();
         viewer.setup_drop();
         viewer.refresh();
@@ -437,6 +460,7 @@ impl Viewer {
                 || viewer.0.window.visible_dialog().is_some()
                 || viewer.0.context_menu.is_visible()
                 || viewer.markup_popover_visible()
+                || viewer.0.signature_popover.is_visible()
                 || viewer.field_editor_open()
             {
                 return glib::Propagation::Proceed;
@@ -538,6 +562,8 @@ impl Viewer {
                 let tool = self.0.state.borrow().tool.pressed(tool::Tool::Markup);
                 self.set_tool(tool);
             }
+            Command::Sign => self.sign(),
+            Command::NewSignature => self.sign_anew(),
             // Esc puts an armed redact or markup tool away first.
             Command::ClearSelection if self.0.state.borrow().tool.cancelled().is_some() => {
                 self.set_tool(tool::Tool::Select)
@@ -757,6 +783,10 @@ impl Viewer {
             }
             _ if state.tool == tool::Tool::Markup => {
                 "Mark: drag once to mark an area · Esc to cancel".to_owned()
+            }
+            _ if state.tool == tool::Tool::Sign => {
+                "Sign: click where your signature goes, or drag the area it fills · Esc to cancel"
+                    .to_owned()
             }
             (Some(found), Some(search)) if state.selection.is_none() => {
                 format!("“{}”: {found}", search.query)
@@ -999,6 +1029,8 @@ fn context_menu_model() -> gio::Menu {
             ("Insert Pages From File…", Command::InsertPages),
             ("Redact Areas", Command::Redact),
             ("Mark Areas", Command::Markup),
+            ("Sign", Command::Sign),
+            ("Sign With a New Signature…", Command::NewSignature),
         ],
         &[
             ("Save Changes", Command::Save),
@@ -1075,6 +1107,8 @@ fn enabled(command: Command, state: &State, situation: &Situation) -> bool {
         | Command::InsertPages
         | Command::Redact
         | Command::Markup
+        | Command::Sign
+        | Command::NewSignature
         | Command::Save
         | Command::SaveAs
         | Command::Print
@@ -1185,6 +1219,8 @@ mod tests {
             Command::InsertPages,
             Command::Redact,
             Command::Markup,
+            Command::Sign,
+            Command::NewSignature,
             Command::Save,
             Command::SaveAs,
             Command::Print,

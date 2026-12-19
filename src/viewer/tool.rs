@@ -12,6 +12,8 @@ pub(super) enum Tool {
     Redact,
     /// Draw one markup, or click one to edit it (`a`).
     Markup,
+    /// Place your signature with a click, or over an area dragged (`e`).
+    Sign,
 }
 
 impl Tool {
@@ -48,6 +50,7 @@ const CLICK_SLOP: f64 = 3.0;
 pub(super) enum Release {
     Redaction,
     Markup,
+    Signature,
     /// A text selection; and, if `edit` is set, a click that opens the
     /// markup under it to edit.
     Selection {
@@ -62,6 +65,7 @@ pub(super) fn release(tool: Tool, offset: (f64, f64)) -> Release {
     match tool {
         Tool::Redact => Release::Redaction,
         Tool::Markup => Release::Markup,
+        Tool::Sign => Release::Signature,
         Tool::Select => Release::Selection {
             edit: offset.0.hypot(offset.1) < CLICK_SLOP,
         },
@@ -85,6 +89,10 @@ mod tests {
         // One drag, and it is done.
         assert_eq!(Tool::Redact.used(), Tool::Select);
         assert_eq!(Tool::Markup.used(), Tool::Select);
+        assert_eq!(Tool::Markup.pressed(Tool::Sign), Tool::Sign);
+        assert!(Tool::Sign.draws());
+        assert_eq!(Tool::Sign.used(), Tool::Select);
+        assert_eq!(Tool::Sign.cancelled(), Some(Tool::Select));
         // Esc puts an armed tool away, and leaves itself free otherwise.
         assert_eq!(Tool::Markup.cancelled(), Some(Tool::Select));
         assert_eq!(Tool::Redact.cancelled(), Some(Tool::Select));
@@ -117,6 +125,7 @@ mod tests {
         for offset in [(0.0, 0.0), (50.0, 20.0)] {
             assert_eq!(release(Tool::Redact, offset), Release::Redaction);
             assert_eq!(release(Tool::Markup, offset), Release::Markup);
+            assert_eq!(release(Tool::Sign, offset), Release::Signature);
         }
     }
 }

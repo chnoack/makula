@@ -33,6 +33,7 @@ mod save;
 mod search;
 mod selection;
 mod sidebar;
+mod signature;
 mod style;
 mod viewer;
 mod worker;

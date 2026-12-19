@@ -687,6 +687,10 @@ fn draw_thumb(
         cr.transform(rotation.matrix(pw, ph));
         cr.set_line_width(crate::markup::BORDER_WIDTH);
         for markup in markups {
+            if let Some(ink) = &markup.ink {
+                crate::signature::draw(cr, ink, markup.rect, markup.color, 1.0);
+                continue;
+            }
             let [x1, y1, x2, y2] = markup.rect;
             let [r, g, b] = markup.color;
             cr.rectangle(x1, y1, x2 - x1, y2 - y1);

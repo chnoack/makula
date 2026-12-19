@@ -88,6 +88,9 @@ impl Viewer {
                 match tool {
                     Tool::Redact => viewer.begin_redaction(x, y),
                     Tool::Markup => viewer.begin_markup(x, y),
+                    Tool::Sign => viewer.begin_signing(x, y),
+                    // A signature placed is moved, or resized by a corner.
+                    Tool::Select if viewer.begin_sign_edit(x, y) => {}
                     Tool::Select => viewer.begin_selection(x, y),
                 }
             }
@@ -97,8 +100,12 @@ impl Viewer {
             if let (Some(viewer), Some((x, y))) = (Self::upgrade(&weak), gesture.start_point()) {
                 let tool = viewer.0.state.borrow().pressed_with;
                 match tool {
+                    Tool::Select if viewer.editing_signature() => {
+                        viewer.update_sign_edit(x + dx, y + dy)
+                    }
                     Tool::Redact => viewer.update_redaction(x + dx, y + dy),
                     Tool::Markup => viewer.update_markup(x + dx, y + dy),
+                    Tool::Sign => viewer.update_signing(x + dx, y + dy),
                     Tool::Select => viewer.update_selection(x + dx, y + dy),
                 }
             }
@@ -107,9 +114,14 @@ impl Viewer {
         drag.connect_drag_end(move |gesture, dx, dy| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 let tool = viewer.0.state.borrow().pressed_with;
+                if viewer.editing_signature() {
+                    viewer.end_sign_edit((dx, dy));
+                    return;
+                }
                 match tool::release(tool, (dx, dy)) {
                     Release::Redaction => viewer.end_redaction(),
                     Release::Markup => viewer.end_markup(),
+                    Release::Signature => viewer.end_signing(),
                     Release::Selection { edit } => {
                         viewer.end_selection();
                         // A click on a markup not yet saved opens it to
@@ -194,6 +206,18 @@ impl Viewer {
                     l.contains(x, y) || facing.is_some_and(|f| f.layout.contains(x, y))
                 });
                 let drawing = viewer.0.state.borrow().tool.draws();
+                // The signature follows the pointer, to show where it goes.
+                if viewer.0.state.borrow().tool == Tool::Sign {
+                    viewer.0.canvas.queue_draw();
+                }
+                let grab = (!drawing && !viewer.editing_signature())
+                    .then(|| viewer.signature_grab(x, y))
+                    .flatten();
+                let hover = grab.map(|g| g.index);
+                if viewer.0.state.borrow().sign_hover != hover && !viewer.editing_signature() {
+                    viewer.0.state.borrow_mut().sign_hover = hover;
+                    viewer.0.canvas.queue_draw();
+                }
                 let over_markup = !drawing && over_page && viewer.markup_under(x, y).is_some();
                 let field = (!drawing && !over_markup)
                     .then(|| viewer.field_under(x, y))
@@ -214,6 +238,8 @@ impl Viewer {
                     .canvas
                     .set_cursor_from_name(Some(match (over_page, drawing) {
                         _ if viewer.is_presenting() && link.is_none() => "default",
+                        _ if viewer.editing_signature() => "grabbing",
+                        _ if grab.is_some() => grab.map_or("default", |g| g.cursor),
                         _ if field.is_some() => field.as_ref().map_or("default", |f| f.0),
                         (true, true) => "crosshair",
                         _ if over_markup || link.is_some() => "pointer",
@@ -223,6 +249,15 @@ impl Viewer {
                 if viewer.is_presenting() {
                     viewer.hide_pointer_soon();
                 }
+            }
+        });
+        // A signature's frame goes when the pointer does.
+        let weak = self.weak();
+        motion.connect_leave(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak)
+                && viewer.0.state.borrow_mut().sign_hover.take().is_some()
+            {
+                viewer.0.canvas.queue_draw();
             }
         });
         canvas.add_controller(motion);

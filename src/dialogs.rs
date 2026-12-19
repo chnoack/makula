@@ -237,7 +237,11 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>)
         ("Select a word", &["Double-click"]),
         ("Select a line", &["Triple-click"]),
         ("Clear the selection", &["Click"]),
-        ("Edit a mark not yet saved", &["Click the mark"]),
+        ("Edit a mark or signature not yet saved", &["Click it"]),
+        (
+            "Move or resize a signature not yet saved",
+            &["Drag it", "Drag a corner"],
+        ),
         ("Follow a link", &["Click the link"]),
         ("Fill in a form field", &["Click the field"]),
         ("Turn pages (pan when zoomed in)", &["Scroll", "‹ ›"]),
