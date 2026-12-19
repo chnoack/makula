@@ -24,12 +24,25 @@ fn corpus() {
         return;
     };
     for path in files.split(':') {
-        let bytes = std::fs::read(path).unwrap();
-        let original = poppler::Document::from_bytes(&glib::Bytes::from(&bytes[..]), None).unwrap();
         let name = std::path::Path::new(path)
             .file_name()
-            .unwrap()
+            .unwrap_or_default()
             .to_string_lossy();
+        // Files that cannot be read, or not by both, are reported, not
+        // tried: redaction needs poppler and lopdf to read them.
+        let Ok(bytes) = std::fs::read(path) else {
+            println!("{name}: cannot be read");
+            continue;
+        };
+        let Ok(original) = poppler::Document::from_bytes(&glib::Bytes::from(&bytes[..]), None)
+        else {
+            println!("{name}: poppler cannot open it");
+            continue;
+        };
+        if Document::load_mem(&bytes).is_err() {
+            println!("{name}: lopdf cannot open it");
+            continue;
+        }
         for index in 0..original.n_pages().min(PAGES as i32) {
             let page = original.page(index).unwrap();
             let report = redact_words(&bytes, &page, index);
