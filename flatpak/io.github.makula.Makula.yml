@@ -38,6 +38,7 @@ modules:
   # Encodings for Chinese, Japanese and Korean PDFs.
   - name: poppler-data
     buildsystem: cmake-ninja
+    builddir: true
     sources:
       - type: archive
         url: https://poppler.freedesktop.org/poppler-data-0.4.12.tar.gz
@@ -45,6 +46,7 @@ modules:
 
   - name: poppler
     buildsystem: cmake-ninja
+    builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DENABLE_GLIB=ON
@@ -67,6 +69,7 @@ modules:
 
   - name: leptonica
     buildsystem: cmake-ninja
+    builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DBUILD_SHARED_LIBS=ON
@@ -79,6 +82,7 @@ modules:
 
   - name: tesseract
     buildsystem: cmake-ninja
+    builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DBUILD_SHARED_LIBS=ON
