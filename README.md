@@ -254,6 +254,18 @@ Flatpak builds without network access, so `flatpak/cargo-sources.json` lists
 the Rust crates to download first. After changing `Cargo.lock`, regenerate
 it with `python3 flatpak/cargo-sources.py`.
 
+To check the Flatpak on a fresh Ubuntu LTS, in Docker:
+
+```sh
+scripts/test-flatpak-ubuntu.sh                 # builds the Flatpak first
+scripts/test-flatpak-ubuntu.sh --bundle makula.flatpak --ubuntu 24.04
+```
+
+It installs Makula there with the GNOME runtime from Flathub, checks text
+recognition, opens a PDF and images in windows on a headless display, and
+quits, failing on any warning from Makula. The first run downloads the
+runtime (about 1 GB) into the Docker image; later runs reuse it.
+
 Before a release, check the dependencies for known vulnerabilities (RustSec),
 licenses compatible with MIT, duplicates and their sources
 (configured in `deny.toml`):
@@ -367,11 +379,13 @@ linux/
 flatpak/
 ├── io.github.chnoack.Makula.yml   Flatpak manifest
 ├── cargo-sources.json             the Rust crates, for the offline Flatpak build
-└── cargo-sources.py               writes cargo-sources.json from Cargo.lock
+├── cargo-sources.py               writes cargo-sources.json from Cargo.lock
+└── test/                          the Ubuntu test: container, checks, sample images
 macos/
 └── Info.plist                        app bundle metadata, used by scripts/macos-bundle.sh
 scripts/
-└── macos-bundle.sh                   builds and packages the macOS .app bundle
+├── macos-bundle.sh                   builds and packages the macOS .app bundle
+└── test-flatpak-ubuntu.sh            checks the Flatpak on a fresh Ubuntu LTS (Docker)
 ```
 
 ## License
