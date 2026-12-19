@@ -129,11 +129,24 @@ pub fn strip_invisible_text(
     })
 }
 
-/// Whether all the text of page `id` of `doc` is invisible, and could be
-/// removed in place: a scan with recognized text, say. Leaves `doc` as it
-/// is.
-pub fn only_invisible_text(doc: &Document, id: ObjectId) -> bool {
-    text::strip_invisible_text(doc, id).is_ok()
+/// What text a page has, as far as removing invisible text goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageText {
+    None,
+    /// Only invisible text, which can be removed in place: a scan with
+    /// recognized text, say.
+    Invisible,
+    /// Visible text, or content this does not understand.
+    Other,
+}
+
+/// The text of page `id` of `doc`. Leaves `doc` as it is.
+pub fn page_text(doc: &Document, id: ObjectId) -> PageText {
+    match text::strip_invisible_text(doc, id) {
+        Ok(stripped) if stripped.removed.is_empty() => PageText::None,
+        Ok(_) => PageText::Invisible,
+        Err(_) => PageText::Other,
+    }
 }
 
 /// A page whose text was removed in place, to check.

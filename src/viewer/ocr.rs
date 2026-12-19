@@ -98,8 +98,12 @@ impl Viewer {
             .title("Replace Existing Text")
             .subtitle("Recognize scans again that already have recognized text")
             .build();
+        // Only where there is text to replace: hidden until a look at the
+        // pages in the background finds some.
         let replace_list = boxed_list();
         replace_list.append(&replace);
+        replace_list.set_visible(false);
+        self.find_replaceable_text(&replace_list);
 
         let dialog = adw::AlertDialog::builder()
             .heading("Recognize Text")
@@ -188,6 +192,29 @@ impl Viewer {
         );
     }
 
+    /// Show `switch` once one of the pages shown turns out to have text
+    /// that recognized text could replace (an earlier recognition's).
+    fn find_replaceable_text(&self, switch: &gtk::ListBox) {
+        let (sources, pages) = {
+            let state = self.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return;
+            };
+            let Some(sources) = sources(doc) else {
+                return;
+            };
+            (sources, doc.pages.as_slice().to_vec())
+        };
+        let switch = switch.downgrade();
+        glib::spawn_future_local(async move {
+            let found =
+                gio::spawn_blocking(move || ocr::has_replaceable_text(&sources, &pages)).await;
+            if let (Ok(Ok(true)), Some(switch)) = (found, switch.upgrade()) {
+                switch.set_visible(true);
+            }
+        });
+    }
+
     fn n_pages(&self) -> i32 {
         let state = self.0.state.borrow();
         state.doc.as_ref().map_or(0, |doc| doc.n_pages())
@@ -222,14 +249,9 @@ impl Viewer {
             let Some(doc) = state.doc.as_ref() else {
                 return;
             };
-            let Some(path) = doc.file.path() else {
+            let Some(sources) = sources(doc) else {
                 return self.toast("Only local files can be recognized");
             };
-            let mut sources = vec![(Source::Path(path), doc.password.clone())];
-            for import in &doc.imports {
-                let source = &import.source;
-                sources.push((Source::Bytes(source.bytes.clone()), source.password.clone()));
-            }
             let jobs: Vec<Job> = pages
                 .iter()
                 .map(|&(page, _)| Job {
@@ -383,6 +405,18 @@ fn pages_to_recognize(
         })
         .filter(|&(page, has_text)| replace || !(has_text || doc.is_recognized(page)))
         .collect()
+}
+
+/// The files the pages of `doc` come from, as `ocr::recognize` takes
+/// them: its own, then its imports, each with its password. `None` if its
+/// own is not a local file.
+fn sources(doc: &OpenDocument) -> Option<Vec<(Source, Option<String>)>> {
+    let mut sources = vec![(Source::Path(doc.file.path()?), doc.password.clone())];
+    for import in &doc.imports {
+        let source = &import.source;
+        sources.push((Source::Bytes(source.bytes.clone()), source.password.clone()));
+    }
+    Some(sources)
 }
 
 fn boxed_list() -> gtk::ListBox {

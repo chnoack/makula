@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use gtk::glib;
 
 use crate::page::PageRef;
-use crate::redact::Redaction;
+use crate::redact::{PageText, Redaction, page_text};
 
 /// Pixels per inch pages are rendered at for recognition: what Tesseract
 /// reads best.
@@ -195,14 +195,42 @@ pub fn recognize(
 }
 
 /// Which of `pages` (in files `sources`, as for `recognize`) have only
-/// invisible text, such as an earlier recognition left on a scan: text
-/// recognized on them can replace theirs without the page changing.
+/// invisible text, such as an earlier recognition left on a scan, or none:
+/// text recognized on them can replace theirs without the page changing.
 pub fn replaceable(
     sources: &[(Source, Option<String>)],
     pages: &[PageRef],
 ) -> Result<Vec<bool>, String> {
-    let mut files: Vec<Option<(lopdf::Document, Vec<lopdf::ObjectId>)>> = Vec::new();
     let mut result = Vec::with_capacity(pages.len());
+    each_text(sources, pages, |text| {
+        result.push(text != PageText::Other);
+        true
+    })?;
+    Ok(result)
+}
+
+/// Whether any of `pages` has text that text recognized on it could
+/// replace: only invisible text. Stops at the first.
+pub fn has_replaceable_text(
+    sources: &[(Source, Option<String>)],
+    pages: &[PageRef],
+) -> Result<bool, String> {
+    let mut found = false;
+    each_text(sources, pages, |text| {
+        found = text == PageText::Invisible;
+        !found
+    })?;
+    Ok(found)
+}
+
+/// Call `each` with the text of each of `pages`, in order, while it
+/// returns true.
+fn each_text(
+    sources: &[(Source, Option<String>)],
+    pages: &[PageRef],
+    mut each: impl FnMut(PageText) -> bool,
+) -> Result<(), String> {
+    let mut files: Vec<Option<(lopdf::Document, Vec<lopdf::ObjectId>)>> = Vec::new();
     for page in pages {
         let file = page.file;
         if files.len() <= file {
@@ -220,13 +248,15 @@ pub fn replaceable(
             let ids = crate::save::page_ids(&doc);
             files[file] = Some((doc, ids));
         }
-        let only_invisible = files[file].as_ref().is_some_and(|(doc, ids)| {
-            ids.get(page.index as usize)
-                .is_some_and(|&id| crate::redact::only_invisible_text(doc, id))
-        });
-        result.push(only_invisible);
+        let text = files[file]
+            .as_ref()
+            .and_then(|(doc, ids)| Some(page_text(doc, *ids.get(page.index as usize)?)))
+            .unwrap_or(PageText::Other);
+        if !each(text) {
+            break;
+        }
     }
-    Ok(result)
+    Ok(())
 }
 
 /// The image of `job`'s page to recognize, opening its file in `opened`
@@ -445,6 +475,10 @@ mod tests {
             vec![(page, kept(one_word("earlier", [40.0, 66.0, 140.0, 82.0])))],
         );
         assert_eq!(replaceable(&sources(&first), &[page]), Ok(vec![true]));
+        // Text to replace, so the dialog offers it; none on a scan without.
+        assert_eq!(has_replaceable_text(&sources(&first), &[page]), Ok(true));
+        assert_eq!(has_replaceable_text(&sources(&scan), &[page]), Ok(false));
+        assert_eq!(replaceable(&sources(&scan), &[page]), Ok(vec![true]));
         let replaced = dir.join("replaced.pdf");
         let saved = save(&first, &replaced, vec![new("anew")]);
         assert_eq!(saved.not_replaced, 0);
@@ -490,6 +524,14 @@ mod tests {
             pdf.finish();
         }
         assert_eq!(replaceable(&sources(&source), &[page]), Ok(vec![false]));
+        assert_eq!(has_replaceable_text(&sources(&source), &[page]), Ok(false));
+        // In a document of both, the scan counts: its page is the second.
+        let both = vec![
+            (Source::Path(source.clone()), None),
+            (Source::Path(first.clone()), None),
+        ];
+        let pages = [page, PageRef { file: 1, index: 0 }];
+        assert_eq!(has_replaceable_text(&both, &pages), Ok(true));
         let target = dir.join("kept.pdf");
         let saved = save(&source, &target, vec![new("anew")]);
         assert_eq!(saved.not_replaced, 1);

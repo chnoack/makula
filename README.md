@@ -187,7 +187,8 @@ program; only this needs it:
 A dialog asks for the pages (this page, the selected pages, or all) and the
 languages, out of those installed: German and English at first, then the
 last chosen until Makula quits. Pages that already have text are skipped,
-unless **Replace Existing Text** is on. The pages are recognized in the
+unless **Replace Existing Text** is on (offered only if a page has text
+it could replace: an earlier recognition's). The pages are recognized in the
 background, several at once, with their count in a note that can cancel it.
 The pages are rendered at 300 dpi for Tesseract, with unsaved redactions
 painted in, so what they hide is never read.
@@ -331,8 +332,8 @@ src/
 ├── sidebar.rs    page thumbnail sidebar, drag and drop of pages
 ├── selection.rs  selection model and text extraction (Poppler)
 ├── search.rs     text search and match navigation
-├── save.rs       writing PDFs: incremental updates, rewrites, Save As, encryption (lopdf)
 ├── image.rs      images as PDFs of one page, to open and insert them
+├── save.rs       writing PDFs: incremental updates, rewrites, Save As, encryption (lopdf)
 ├── ocr/          text recognition: running Tesseract, the invisible text layer
 │                 (glyphless.ttf: Tesseract's glyphless font, Apache-2.0)
 ├── footer.rs     ratatui-style shortcut footer
