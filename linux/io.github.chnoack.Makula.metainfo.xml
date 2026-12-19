@@ -32,6 +32,21 @@
 
   <launchable type="desktop-id">io.github.chnoack.Makula.desktop</launchable>
 
+  <screenshots>
+    <screenshot type="default">
+      <image type="source" width="993" height="1064">https://raw.githubusercontent.com/chnoack/makula/v0.7.0/screenshots/Makula-screenshot-1.png</image>
+      <caption>A document with the page thumbnails</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="993" height="1064">https://raw.githubusercontent.com/chnoack/makula/v0.7.0/screenshots/Makula-screenshot-2.png</image>
+      <caption>The help dialog, with all shortcuts</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="993" height="1064">https://raw.githubusercontent.com/chnoack/makula/v0.7.0/screenshots/Makula-screenshot-3.png</image>
+      <caption>Save As: a new name, other formats, encryption</caption>
+    </screenshot>
+  </screenshots>
+
   <url type="homepage">https://github.com/chnoack/makula</url>
   <url type="bugtracker">https://github.com/chnoack/makula/issues</url>
   <url type="vcs-browser">https://github.com/chnoack/makula</url>
