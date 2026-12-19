@@ -71,6 +71,13 @@
   </provides>
 
   <releases>
+    <release version="0.7.6" date="2026-12-19">
+      <description>
+        <ul>
+          <li>Signatures placed on turned pages read upright</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.5" date="2026-12-19">
       <description>
         <ul>
