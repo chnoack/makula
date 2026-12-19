@@ -200,6 +200,16 @@ impl Viewer {
         markup_popover.set_parent(&canvas);
         markup_popover.set_autohide(true);
 
+        // Popovers attached with `set_parent` must be detached before the
+        // canvas is freed, or GTK warns when the window closes.
+        canvas.connect_destroy({
+            let popovers = [
+                context_menu.clone().upcast::<gtk::Widget>(),
+                markup_popover.clone().upcast(),
+            ];
+            move |_| popovers.iter().for_each(|p| p.unparent())
+        });
+
         let markup_text_view = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::Word)
             .width_request(160)
