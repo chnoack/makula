@@ -71,6 +71,21 @@
   </provides>
 
   <releases>
+    <release version="0.7.5" date="2026-12-19">
+      <description>
+        <ul>
+          <li>Links in documents can be followed, and back again</li>
+          <li>Table of contents in the sidebar</li>
+          <li>Printing, with unsaved changes as they will be saved</li>
+          <li>Each file reopens where it was left</li>
+          <li>Search finds phrases across line breaks and hyphenated words</li>
+          <li>Presentation mode, and two pages side by side</li>
+          <li>Attachments listed in the sidebar, to save them</li>
+          <li>Filling in forms, checking dates, numbers and the like the form asks for</li>
+          <li>Signing with your handwritten signature, drawn or from a picture</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-19">
       <description>
         <ul>
