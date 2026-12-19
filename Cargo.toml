@@ -12,13 +12,11 @@ keywords = ["pdf", "viewer", "gtk4", "wayland"]
 categories = ["gui"]
 
 [dependencies]
-adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
-gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }
+adw = { version = "0.9", package = "libadwaita", features = ["v1_5"] }
+gtk = { version = "0.11", package = "gtk4", features = ["v4_12"] }
+libc = "0.2"
 lopdf = { version = "0.48", default-features = false }
-poppler = { version = "0.26", package = "poppler-rs", features = ["v25_10"] }
+poppler = { version = "0.26", package = "poppler-rs", features = ["v21_12"] }
 
 [dev-dependencies]
 cairo-rs = { version = "0.22", features = ["pdf"] }
-
-[build-dependencies]
-pkg-config = "0.3"

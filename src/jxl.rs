@@ -1,5 +1,6 @@
-//! Lossy JPEG XL encoding with libjxl, the reference library (BSD-3), found
-//! with pkg-config at build time (see `build.rs`).
+//! Lossy JPEG XL encoding with libjxl, the reference library (BSD-3),
+//! loaded when first needed: Makula starts without it, and takes any
+//! release from 0.7 on.
 //!
 //! The binding covers only what encoding one 8-bit sRGB image takes. Its
 //! structs mirror libjxl's headers (`jxl/codestream_header.h`,
@@ -7,7 +8,8 @@
 //! versions: `JxlBasicInfo` keeps 100 bytes of padding for that, and the
 //! tests check its size and defaults against the library.
 
-use std::ffi::c_void;
+use std::ffi::{CStr, CString, c_void};
+use std::sync::OnceLock;
 
 /// `JxlBasicInfo`.
 #[repr(C)]
@@ -66,53 +68,146 @@ const NEED_MORE_OUTPUT: i32 = 2;
 type Runner =
     unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, *const c_void, u32, u32) -> i32;
 
-#[link(name = "jxl")]
-unsafe extern "C" {
-    fn JxlEncoderCreate(memory_manager: *const c_void) -> *mut c_void;
-    fn JxlEncoderDestroy(encoder: *mut c_void);
-    fn JxlEncoderInitBasicInfo(info: *mut BasicInfo);
-    fn JxlEncoderSetBasicInfo(encoder: *mut c_void, info: *const BasicInfo) -> i32;
-    fn JxlColorEncodingSetToSRGB(color: *mut ColorEncoding, is_gray: i32);
-    fn JxlEncoderSetColorEncoding(encoder: *mut c_void, color: *const ColorEncoding) -> i32;
-    fn JxlEncoderFrameSettingsCreate(encoder: *mut c_void, source: *const c_void) -> *mut c_void;
-    fn JxlEncoderSetFrameDistance(settings: *mut c_void, distance: f32) -> i32;
-    fn JxlEncoderDistanceFromQuality(quality: f32) -> f32;
-    fn JxlEncoderAddImageFrame(
-        settings: *const c_void,
-        format: *const PixelFormat,
-        buffer: *const c_void,
-        size: usize,
-    ) -> i32;
-    fn JxlEncoderCloseInput(encoder: *mut c_void);
-    fn JxlEncoderProcessOutput(
-        encoder: *mut c_void,
-        next_out: *mut *mut u8,
-        avail_out: *mut usize,
-    ) -> i32;
-    fn JxlEncoderSetParallelRunner(
-        encoder: *mut c_void,
-        runner: Runner,
-        opaque: *mut c_void,
-    ) -> i32;
+/// The libjxl functions Makula uses, from `libjxl` and `libjxl_threads`.
+struct Api {
+    encoder_create: unsafe extern "C" fn(*const c_void) -> *mut c_void,
+    encoder_destroy: unsafe extern "C" fn(*mut c_void),
+    init_basic_info: unsafe extern "C" fn(*mut BasicInfo),
+    set_basic_info: unsafe extern "C" fn(*mut c_void, *const BasicInfo) -> i32,
+    color_encoding_set_to_srgb: unsafe extern "C" fn(*mut ColorEncoding, i32),
+    set_color_encoding: unsafe extern "C" fn(*mut c_void, *const ColorEncoding) -> i32,
+    frame_settings_create: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void,
+    set_frame_distance: unsafe extern "C" fn(*mut c_void, f32) -> i32,
+    add_image_frame:
+        unsafe extern "C" fn(*const c_void, *const PixelFormat, *const c_void, usize) -> i32,
+    close_input: unsafe extern "C" fn(*mut c_void),
+    process_output: unsafe extern "C" fn(*mut c_void, *mut *mut u8, *mut usize) -> i32,
+    set_parallel_runner: unsafe extern "C" fn(*mut c_void, Runner, *mut c_void) -> i32,
+    runner_create: unsafe extern "C" fn(*const c_void, usize) -> *mut c_void,
+    runner_destroy: unsafe extern "C" fn(*mut c_void),
+    runner_default_workers: unsafe extern "C" fn() -> usize,
+    runner: Runner,
 }
 
-#[link(name = "jxl_threads")]
-unsafe extern "C" {
-    fn JxlThreadParallelRunnerCreate(memory_manager: *const c_void, workers: usize) -> *mut c_void;
-    fn JxlThreadParallelRunnerDestroy(runner: *mut c_void);
-    fn JxlThreadParallelRunnerDefaultNumWorkerThreads() -> usize;
-    fn JxlThreadParallelRunner(
-        runner: *mut c_void,
-        opaque: *mut c_void,
-        init: *const c_void,
-        func: *const c_void,
-        start: u32,
-        end: u32,
-    ) -> i32;
+/// Where to look for the two libraries: the releases from newest to
+/// oldest, each its `libjxl` and `libjxl_threads`.
+fn candidates() -> Vec<(String, String)> {
+    let mut names = Vec::new();
+    // As named by its releases, then as linked by the developer files.
+    let versions = (7..=30).rev().map(|minor| format!("0.{minor}"));
+    if cfg!(target_os = "macos") {
+        // Homebrew's folders, which macOS does not search by itself.
+        for folder in ["", "/opt/homebrew/lib/", "/usr/local/lib/"] {
+            for version in versions.clone() {
+                names.push((
+                    format!("{folder}libjxl.{version}.dylib"),
+                    format!("{folder}libjxl_threads.{version}.dylib"),
+                ));
+            }
+            names.push((
+                format!("{folder}libjxl.dylib"),
+                format!("{folder}libjxl_threads.dylib"),
+            ));
+        }
+    } else {
+        for version in versions {
+            names.push((
+                format!("libjxl.so.{version}"),
+                format!("libjxl_threads.so.{version}"),
+            ));
+        }
+        names.push(("libjxl.so".into(), "libjxl_threads.so".into()));
+    }
+    names
+}
+
+/// Open the library `name`, kept open for good.
+fn open(name: &str) -> Option<*mut c_void> {
+    let name = CString::new(name).ok()?;
+    // SAFETY: `name` is a C string; libjxl runs no code that cares where
+    // it is loaded from when it is.
+    let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    (!handle.is_null()).then_some(handle)
+}
+
+/// The address of `symbol` in `library`.
+fn symbol(library: *mut c_void, symbol: &CStr) -> Result<*mut c_void, String> {
+    // SAFETY: `library` is a handle `open` returned, never closed.
+    let address = unsafe { libc::dlsym(library, symbol.as_ptr()) };
+    if address.is_null() {
+        Err(format!(
+            "the installed libjxl lacks {}",
+            symbol.to_string_lossy()
+        ))
+    } else {
+        Ok(address)
+    }
+}
+
+impl Api {
+    /// The libjxl functions, loaded on first use.
+    fn get() -> Result<&'static Api, String> {
+        static API: OnceLock<Result<Api, String>> = OnceLock::new();
+        API.get_or_init(|| {
+            let (jxl, threads) = candidates()
+                .iter()
+                .find_map(|(jxl, threads)| Some((open(jxl)?, open(threads)?)))
+                .ok_or("Saving as JPEG XL needs libjxl, which is not installed")?;
+            Self::load(jxl, threads)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+    }
+
+    // Each function's type is that of the field it goes into.
+    #[allow(clippy::missing_transmute_annotations)]
+    fn load(jxl: *mut c_void, threads: *mut c_void) -> Result<Api, String> {
+        macro_rules! load {
+            ($library:expr, $name:literal) => {
+                // SAFETY: the symbol is libjxl's function of that name,
+                // whose C signature the field it goes into declares.
+                unsafe { std::mem::transmute::<*mut c_void, _>(symbol($library, $name)?) }
+            };
+        }
+        Ok(Api {
+            encoder_create: load!(jxl, c"JxlEncoderCreate"),
+            encoder_destroy: load!(jxl, c"JxlEncoderDestroy"),
+            init_basic_info: load!(jxl, c"JxlEncoderInitBasicInfo"),
+            set_basic_info: load!(jxl, c"JxlEncoderSetBasicInfo"),
+            color_encoding_set_to_srgb: load!(jxl, c"JxlColorEncodingSetToSRGB"),
+            set_color_encoding: load!(jxl, c"JxlEncoderSetColorEncoding"),
+            frame_settings_create: load!(jxl, c"JxlEncoderFrameSettingsCreate"),
+            set_frame_distance: load!(jxl, c"JxlEncoderSetFrameDistance"),
+            add_image_frame: load!(jxl, c"JxlEncoderAddImageFrame"),
+            close_input: load!(jxl, c"JxlEncoderCloseInput"),
+            process_output: load!(jxl, c"JxlEncoderProcessOutput"),
+            set_parallel_runner: load!(jxl, c"JxlEncoderSetParallelRunner"),
+            runner_create: load!(threads, c"JxlThreadParallelRunnerCreate"),
+            runner_destroy: load!(threads, c"JxlThreadParallelRunnerDestroy"),
+            runner_default_workers: load!(
+                threads,
+                c"JxlThreadParallelRunnerDefaultNumWorkerThreads"
+            ),
+            runner: load!(threads, c"JxlThreadParallelRunner"),
+        })
+    }
+}
+
+/// The Butteraugli distance for `quality` (0 to 100), as `cjxl` and
+/// `JxlEncoderDistanceFromQuality` (libjxl 0.9 on) map it.
+fn distance_from_quality(quality: f32) -> f32 {
+    if quality >= 100.0 {
+        0.0
+    } else if quality >= 30.0 {
+        0.1 + (100.0 - quality) * 0.09
+    } else {
+        53.0 / 3000.0 * quality * quality - 23.0 / 20.0 * quality + 25.0
+    }
 }
 
 /// An encoder and its worker threads, freed when dropped.
 struct Encoder {
+    api: &'static Api,
     encoder: *mut c_void,
     runner: *mut c_void,
 }
@@ -123,10 +218,10 @@ impl Drop for Encoder {
         // encoder, which uses the runner, goes first.
         unsafe {
             if !self.encoder.is_null() {
-                JxlEncoderDestroy(self.encoder);
+                (self.api.encoder_destroy)(self.encoder);
             }
             if !self.runner.is_null() {
-                JxlThreadParallelRunnerDestroy(self.runner);
+                (self.api.runner_destroy)(self.runner);
             }
         }
     }
@@ -142,6 +237,7 @@ pub fn encode(width: usize, height: usize, pixels: &[u8], quality: f32) -> Resul
     if width == 0 || height == 0 || pixels.len() != width * height * 3 {
         return fail("size");
     }
+    let api = Api::get()?;
     // SAFETY: every pointer handed to libjxl is either one it returned
     // (owned by `Encoder`, freed on drop, used only while it lives) or
     // points into a local or `pixels`/`out`, alive across the call; the
@@ -150,43 +246,39 @@ pub fn encode(width: usize, height: usize, pixels: &[u8], quality: f32) -> Resul
     // copies them in `JxlEncoderAddImageFrame`.
     unsafe {
         let mut encoder = Encoder {
-            encoder: JxlEncoderCreate(std::ptr::null()),
+            api,
+            encoder: (api.encoder_create)(std::ptr::null()),
             runner: std::ptr::null_mut(),
         };
         if encoder.encoder.is_null() {
             return fail("create");
         }
-        encoder.runner = JxlThreadParallelRunnerCreate(
-            std::ptr::null(),
-            JxlThreadParallelRunnerDefaultNumWorkerThreads(),
-        );
+        encoder.runner = (api.runner_create)(std::ptr::null(), (api.runner_default_workers)());
         if !encoder.runner.is_null()
-            && JxlEncoderSetParallelRunner(encoder.encoder, JxlThreadParallelRunner, encoder.runner)
-                != SUCCESS
+            && (api.set_parallel_runner)(encoder.encoder, api.runner, encoder.runner) != SUCCESS
         {
             return fail("threads");
         }
 
         let mut info = std::mem::MaybeUninit::<BasicInfo>::zeroed().assume_init();
-        JxlEncoderInitBasicInfo(&mut info);
+        (api.init_basic_info)(&mut info);
         info.xsize = xsize;
         info.ysize = ysize;
         info.bits_per_sample = 8;
         info.num_color_channels = 3;
         // Lossy: in libjxl's own (XYB) colors.
         info.uses_original_profile = 0;
-        if JxlEncoderSetBasicInfo(encoder.encoder, &info) != SUCCESS {
+        if (api.set_basic_info)(encoder.encoder, &info) != SUCCESS {
             return fail("header");
         }
         let mut color = ColorEncoding([0; 256]);
-        JxlColorEncodingSetToSRGB(&mut color, 0);
-        if JxlEncoderSetColorEncoding(encoder.encoder, &color) != SUCCESS {
+        (api.color_encoding_set_to_srgb)(&mut color, 0);
+        if (api.set_color_encoding)(encoder.encoder, &color) != SUCCESS {
             return fail("colors");
         }
-        let settings = JxlEncoderFrameSettingsCreate(encoder.encoder, std::ptr::null());
+        let settings = (api.frame_settings_create)(encoder.encoder, std::ptr::null());
         if settings.is_null()
-            || JxlEncoderSetFrameDistance(settings, JxlEncoderDistanceFromQuality(quality))
-                != SUCCESS
+            || (api.set_frame_distance)(settings, distance_from_quality(quality)) != SUCCESS
         {
             return fail("quality");
         }
@@ -196,19 +288,18 @@ pub fn encode(width: usize, height: usize, pixels: &[u8], quality: f32) -> Resul
             endianness: NATIVE_ENDIAN,
             align: 0,
         };
-        if JxlEncoderAddImageFrame(settings, &format, pixels.as_ptr().cast(), pixels.len())
-            != SUCCESS
+        if (api.add_image_frame)(settings, &format, pixels.as_ptr().cast(), pixels.len()) != SUCCESS
         {
             return fail("image");
         }
-        JxlEncoderCloseInput(encoder.encoder);
+        (api.close_input)(encoder.encoder);
 
         let mut out = vec![0u8; (pixels.len() / 8).max(4096)];
         let mut used = 0;
         loop {
             let mut next = out.as_mut_ptr().add(used);
             let mut avail = out.len() - used;
-            let status = JxlEncoderProcessOutput(encoder.encoder, &mut next, &mut avail);
+            let status = (api.process_output)(encoder.encoder, &mut next, &mut avail);
             used = out.len() - avail;
             match status {
                 SUCCESS => break,
@@ -233,10 +324,11 @@ mod tests {
         assert_eq!(std::mem::offset_of!(BasicInfo, intrinsic_xsize), 96);
         assert_eq!(std::mem::size_of::<PixelFormat>(), 24);
         // libjxl fills in the defaults where they belong.
+        let api = Api::get().unwrap();
         // SAFETY: as in `encode`.
         let info = unsafe {
             let mut info = std::mem::MaybeUninit::<BasicInfo>::zeroed().assume_init();
-            JxlEncoderInitBasicInfo(&mut info);
+            (api.init_basic_info)(&mut info);
             info
         };
         assert_eq!((info.bits_per_sample, info.num_color_channels), (8, 3));
@@ -245,6 +337,25 @@ mod tests {
             (10, 1)
         );
         assert!(info.padding.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn maps_quality_as_libjxl_does() {
+        // Compared with libjxl's own mapping, where it has one (0.9 on).
+        let jxl = candidates().iter().find_map(|(jxl, _)| open(jxl)).unwrap();
+        let Ok(theirs) = symbol(jxl, c"JxlEncoderDistanceFromQuality") else {
+            return;
+        };
+        // SAFETY: libjxl's `float JxlEncoderDistanceFromQuality(float)`.
+        let theirs: unsafe extern "C" fn(f32) -> f32 = unsafe { std::mem::transmute(theirs) };
+        for quality in [0.0, 10.0, 29.5, 30.0, 50.0, 75.0, 90.0, 99.9, 100.0, 120.0] {
+            let expected = unsafe { theirs(quality) };
+            assert!(
+                (distance_from_quality(quality) - expected).abs() < 1e-4,
+                "{quality}: {} vs {expected}",
+                distance_from_quality(quality)
+            );
+        }
     }
 
     #[test]

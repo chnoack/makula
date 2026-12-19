@@ -217,7 +217,7 @@ fn render(page: &poppler::Page, scale: f64) -> Result<Render, String> {
         cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.paint().map_err(error)?;
         cr.scale(scale, scale);
-        page.render_full(&cr, false, poppler::RenderAnnotsFlags::NONE);
+        crate::page::render_without_annotations(page, &cr);
     }
     surface.flush();
     let stride = surface.stride() as usize;

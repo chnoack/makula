@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.makula.Makula</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>Makula</name>
+  <summary>Preview PDF documents and images</summary>
+  <developer id="io.github.chnoack">
+    <name>chnoack</name>
+  </developer>
+
+  <description>
+    <p>
+      A clean, native PDF previewer: one page fills the window on a quiet
+      canvas, with an optional thumbnail sidebar and no menu bar. Everything
+      works from the keyboard, and a footer lists the shortcuts, each of them
+      clickable.
+    </p>
+    <ul>
+      <li>Page turning, zoom, fit to width and rotation</li>
+      <li>Search as you type, with every match highlighted</li>
+      <li>Text selection and copying</li>
+      <li>Deleting, moving and rotating pages, inserting pages from other PDFs and images, with undo</li>
+      <li>Redaction that removes the text, not only covers it</li>
+      <li>Highlighting text and marking areas with a colored border</li>
+      <li>Text recognition (OCR) for scans, with Tesseract</li>
+      <li>Images (PNG, JPEG, JPEG XL, TIFF, HEIC) open as documents</li>
+      <li>Saving as PDF, with an optional password, or the pages as PNG or JPEG XL images</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.makula.Makula.desktop</launchable>
+
+  <url type="homepage">https://github.com/chnoack/makula</url>
+  <url type="bugtracker">https://github.com/chnoack/makula/issues</url>
+  <url type="vcs-browser">https://github.com/chnoack/makula</url>
+
+  <content_rating type="oars-1.1"/>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+
+  <provides>
+    <binary>makula</binary>
+  </provides>
+
+  <releases>
+    <release version="0.6.0" date="2026-12-17"/>
+  </releases>
+</component>

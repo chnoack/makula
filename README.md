@@ -215,15 +215,17 @@ switch on: a page is never turned into an image for text recognition.
 
 ## Building
 
-Requirements: Rust ≥ 1.92, GTK ≥ 4.18, libadwaita ≥ 1.6, poppler-glib, libjxl.
+Requirements: Rust ≥ 1.92, GTK ≥ 4.14, libadwaita ≥ 1.5, poppler-glib ≥ 21.12.
+Saving pages as JPEG XL images also needs libjxl (any release from 0.7 on)
+when it is used: Makula loads it only then, and starts without it.
 
 ```sh
 # Arch / CachyOS
 sudo pacman -S gtk4 libadwaita poppler-glib libjxl
 # Debian / Ubuntu
-sudo apt install libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev libjxl-dev
+sudo apt install libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev
 # Fedora
-sudo dnf install gtk4-devel libadwaita-devel poppler-glib-devel libjxl-devel
+sudo dnf install gtk4-devel libadwaita-devel poppler-glib-devel libjxl
 # macOS (Homebrew)
 brew install pkgconf gtk4 libadwaita poppler jpeg-xl
 
@@ -233,6 +235,26 @@ cargo test
 
 On macOS, GTK uses its native Quartz backend rather than Wayland, so the
 window is a regular Mac window; everything else works the same.
+
+A binary built on one Linux distribution runs on others that have at least
+these versions (and glibc 2.35): Makula uses nothing newer, even when built
+against newer libraries.
+
+### Flatpak
+
+`flatpak/io.github.makula.Makula.yml` builds Makula as a Flatpak on the
+GNOME 51 runtime, with Poppler and Tesseract (and its German and English
+models) built in, so it runs the same on any distribution:
+
+```sh
+flatpak install flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
+flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak/io.github.makula.Makula.yml
+flatpak run io.github.makula.Makula
+```
+
+Flatpak builds without network access, so `flatpak/cargo-sources.json` lists
+the Rust crates to download first. After changing `Cargo.lock`, regenerate
+it with `python3 flatpak/cargo-sources.py`.
 
 Before a release, check the dependencies for known vulnerabilities (RustSec),
 licenses compatible with MIT, duplicates and their sources
@@ -342,7 +364,12 @@ src/
 icons/
 └── io.github.makula.Makula.svg       app icon, shared by the Linux and macOS packaging
 linux/
-└── io.github.makula.Makula.desktop   desktop entry
+├── io.github.makula.Makula.desktop       desktop entry
+└── io.github.makula.Makula.metainfo.xml  AppStream metadata, for software centers
+flatpak/
+├── io.github.makula.Makula.yml   Flatpak manifest
+├── cargo-sources.json            the Rust crates, for the offline Flatpak build
+└── cargo-sources.py              writes cargo-sources.json from Cargo.lock
 macos/
 └── Info.plist                        app bundle metadata, used by scripts/macos-bundle.sh
 scripts/

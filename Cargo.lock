@@ -678,8 +678,8 @@ dependencies = [
  "cairo-rs",
  "gtk4",
  "libadwaita",
+ "libc",
  "lopdf",
- "pkg-config",
  "poppler-rs",
 ]
 

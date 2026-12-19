@@ -73,7 +73,7 @@ fn render(page: &poppler::Page, redactions: &[Redaction]) -> Result<Stream, Stri
         cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.paint().map_err(error)?;
         cr.scale(scale, scale);
-        page.render_full(&cr, false, poppler::RenderAnnotsFlags::NONE);
+        crate::page::render_without_annotations(page, &cr);
         for redaction in redactions {
             let [x1, y1, x2, y2] = redaction.rect;
             let [r, g, b] = redaction.fill;
@@ -207,7 +207,7 @@ mod tests {
             let cr = cairo::Context::new(&surface).unwrap();
             cr.set_source_rgb(1.0, 1.0, 1.0);
             cr.paint().unwrap();
-            page.render_full(&cr, false, poppler::RenderAnnotsFlags::NONE);
+            crate::page::render_without_annotations(page, &cr);
         }
         let stride = surface.stride() as usize;
         let data = surface.data().unwrap();
