@@ -5,13 +5,18 @@
 
 use gtk::prelude::*;
 
-use crate::commands::COMMANDS;
+use crate::commands::{COMMANDS, Command};
+
+/// Commands whose hint is hidden until `Footer::set_shown` shows it.
+const ON_DEMAND: [Command; 1] = [Command::Ocr];
 
 /// The status bar: a scrollable row of hint buttons plus a status label.
 pub struct Footer {
     pub widget: gtk::Box,
     /// The right-aligned message set by [`Footer::set_status`].
     status: gtk::Label,
+    /// The hint button of each command in the footer.
+    buttons: Vec<(Command, gtk::Button)>,
 }
 
 impl Footer {
@@ -20,6 +25,7 @@ impl Footer {
     /// it behaves exactly like pressing the key.
     pub fn new() -> Self {
         let hints = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let mut buttons = Vec::new();
         for info in COMMANDS {
             let Some((key, desc)) = info.footer else {
                 continue;
@@ -41,8 +47,10 @@ impl Footer {
                 .tooltip_text(info.description)
                 .focusable(false)
                 .css_classes(["flat"])
+                .visible(!ON_DEMAND.contains(&info.command))
                 .build();
             hints.append(&button);
+            buttons.push((info.command, button));
         }
 
         // Clip the hints instead of forcing a minimum window width.
@@ -64,7 +72,18 @@ impl Footer {
         widget.append(&scroller);
         widget.append(&status);
 
-        Self { widget, status }
+        Self {
+            widget,
+            status,
+            buttons,
+        }
+    }
+
+    /// Show or hide the hint of `command`.
+    pub fn set_shown(&self, command: Command, shown: bool) {
+        for (_, button) in self.buttons.iter().filter(|(c, _)| *c == command) {
+            button.set_visible(shown);
+        }
     }
 
     pub fn set_status(&self, text: &str) {

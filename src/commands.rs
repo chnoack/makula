@@ -262,7 +262,8 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Pages,
         description: "Recognize text (OCR) with Tesseract",
         keys: &["t"],
-        footer: None,
+        // Shown only while a page has no text: see `Footer::set_shown`.
+        footer: Some(("t", "OCR")),
     },
     CommandInfo {
         command: Command::Redact,

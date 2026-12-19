@@ -12,6 +12,7 @@ use gtk::{gio, glib};
 
 use super::Viewer;
 use super::document::OpenDocument;
+use crate::commands::Command;
 use crate::ocr::{self, Job, Progress, Recognized, Source, tesseract};
 use crate::page::PageRef;
 
@@ -21,6 +22,19 @@ const PRESET: [&str; 2] = ["deu", "eng"];
 
 /// How often the progress is shown anew.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How long a look for a page to recognize may hold up the window at a
+/// time.
+const LOOK_SLICE: Duration = Duration::from_millis(5);
+
+/// The look for a page without text, for the footer to offer `t`: which
+/// document state it is for, and its run.
+#[derive(Debug, Default)]
+pub(super) struct Lookout {
+    /// The file, the pages shown and how many recognitions there were.
+    looked_at: Option<(String, Vec<PageRef>, usize)>,
+    run: u64,
+}
 
 /// The pages to recognize.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +229,59 @@ impl Viewer {
         });
     }
 
+    /// Show `t` in the footer once one of the pages of `doc` turns out to
+    /// have no text, not recognized yet. Looks anew when the pages or what
+    /// was recognized change, a page at a time while the window is idle,
+    /// so a long document with text throughout never holds it up.
+    pub(super) fn look_for_pages_to_recognize(&self, doc: Option<&OpenDocument>) {
+        let looked_at = doc.map(|doc| {
+            let pages = doc.pages.as_slice().to_vec();
+            (doc.file.uri().to_string(), pages, doc.recognized_count())
+        });
+        let run = {
+            let mut lookout = self.0.recognizable.borrow_mut();
+            if lookout.looked_at == looked_at {
+                return;
+            }
+            lookout.looked_at = looked_at.clone();
+            lookout.run += 1;
+            lookout.run
+        };
+        self.0.footer.set_shown(Command::Ocr, false);
+        let Some((_, pages, _)) = looked_at else {
+            return;
+        };
+        let mut next = 0;
+        let weak = self.weak();
+        glib::idle_add_local(move || {
+            let Some(viewer) = Self::upgrade(&weak) else {
+                return glib::ControlFlow::Break;
+            };
+            // Looked at again since, or for another document.
+            if viewer.0.recognizable.borrow().run != run {
+                return glib::ControlFlow::Break;
+            }
+            let state = viewer.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return glib::ControlFlow::Break;
+            };
+            let start = std::time::Instant::now();
+            while next < pages.len() && start.elapsed() < LOOK_SLICE {
+                let page = pages[next];
+                next += 1;
+                if !doc.is_recognized(page) && !has_text(doc, page) {
+                    viewer.0.footer.set_shown(Command::Ocr, true);
+                    return glib::ControlFlow::Break;
+                }
+            }
+            if next < pages.len() {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
     fn n_pages(&self) -> i32 {
         let state = self.0.state.borrow();
         state.doc.as_ref().map_or(0, |doc| doc.n_pages())
@@ -384,6 +451,14 @@ impl Viewer {
     }
 }
 
+/// Whether `page` of `doc` has text in its file.
+fn has_text(doc: &OpenDocument, page: PageRef) -> bool {
+    doc.file(page.file)
+        .and_then(|f| crate::page::poppler_page(f, page.index))
+        .and_then(|p| p.text())
+        .is_some_and(|text| !text.trim().is_empty())
+}
+
 /// The pages shown at `positions` to recognize, each with whether its file
 /// gives it text: those without text, not recognized yet; with `replace`
 /// all of them (whether their text can be replaced is for later).
@@ -395,14 +470,7 @@ fn pages_to_recognize(
     positions
         .iter()
         .filter_map(|&position| doc.pages.get(position))
-        .map(|page| {
-            let has_text = doc
-                .file(page.file)
-                .and_then(|f| crate::page::poppler_page(f, page.index))
-                .and_then(|p| p.text())
-                .is_some_and(|text| !text.trim().is_empty());
-            (page, has_text)
-        })
+        .map(|page| (page, has_text(doc, page)))
         .filter(|&(page, has_text)| replace || !(has_text || doc.is_recognized(page)))
         .collect()
 }

@@ -125,6 +125,8 @@ struct Inner {
     busy_toast: RefCell<Option<adw::Toast>>,
     /// The languages text was last recognized in, for this session.
     ocr_languages: RefCell<Option<Vec<String>>>,
+    /// The look for a page to recognize, for the footer's hint.
+    recognizable: RefCell<ocr::Lookout>,
     /// Render at the current scale on the next draw instead of showing a
     /// scaled stale bitmap.
     force_render: Cell<bool>,
@@ -233,6 +235,7 @@ impl Viewer {
             close_after_save: Cell::new(false),
             busy_toast: RefCell::default(),
             ocr_languages: RefCell::default(),
+            recognizable: RefCell::default(),
         }));
 
         let weak = viewer.weak();
@@ -520,6 +523,7 @@ impl Viewer {
             }
         }
 
+        self.look_for_pages_to_recognize(state.doc.as_ref());
         let Some(doc) = state.doc.as_ref() else {
             self.0.window.set_title(Some(crate::APP_NAME));
             self.0.title.set_title(crate::APP_NAME);

@@ -456,6 +456,11 @@ impl OpenDocument {
     }
 
     /// Whether text was recognized on `page`, not yet saved.
+    /// How many recognitions of pages there are: it changes with each.
+    pub(super) fn recognized_count(&self) -> usize {
+        self.ocr.len()
+    }
+
     pub(super) fn is_recognized(&self, page: PageRef) -> bool {
         self.ocr.iter().any(|(p, _)| *p == page)
     }
