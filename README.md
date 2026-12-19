@@ -19,47 +19,45 @@ Built with GTK 4, libadwaita and Poppler.
   asks again if the password is wrong); files with only an owner password
   open directly
 - **Page turning**: keyboard, scroll wheel or touchpad, header buttons
-- **Thumbnail sidebar** like Preview's (`m`): click a thumbnail to go to
-  that page; while it is open, `↑` / `↓` move page by page. Thumbnails are
+- **Thumbnail sidebar** like Preview's: click a thumbnail to go to that
+  page, or move through the pages with the arrow keys. Thumbnails are
   rendered lazily in the background, only for the pages on screen
-- **Text search** (`/`): matches are found as you type and highlighted
-  (yellow, the current one orange) with a “3 of 17” count; `Enter` /
-  `Shift+Enter` or, after closing the field, `n` / `N` jump to the next /
-  previous match, turning pages and panning zoomed pages as needed. Smart
-  case like vim: a query with a capital letter is case-sensitive. Long
-  documents are searched in the background, starting at the current page.
-  The search stops after 10,000 matches (shown as “1 of 10000+”)
-- **Zoom**: `+` / `-` step from 10 % to 800 %, `0` fits the page again,
-  `F` toggles fit-to-width (the page fills the window horizontally and is
-  scrolled vertically);
-  header buttons, Ctrl+scroll and touchpad pinch work too. Zoomed pages can
-  be panned with the arrow keys, the scroll wheel or the touchpad. The header
+- **Text search**: matches are found as you type and highlighted
+  (yellow, the current one orange) with a “3 of 17” count, and you can jump
+  to the next or previous match, even after closing the field, turning
+  pages and panning zoomed pages as needed. Smart case like vim: a query
+  with a capital letter is case-sensitive. Long documents are searched in
+  the background, starting at the current page. The search stops after
+  10,000 matches (shown as “1 of 10000+”)
+- **Zoom** in steps from 10 % to 800 %, fit to page or fit to width (the
+  page fills the window horizontally and is scrolled vertically), also with
+  the header buttons, Ctrl+scroll and touchpad pinch. Zoomed pages can be
+  panned with the arrow keys, the scroll wheel or the touchpad. The header
   shows the page number, zoom level and rotation
-- **Rotation** in 90° steps: `r` / `l` for the current page, `R` / `L` for
-  all pages
-- **Deleting and reordering pages**: with the thumbnails open, `Delete`
-  removes the selected pages, and dragging thumbnails moves their pages
-  (the list scrolls when dragging near its edge). Ctrl-click and
-  Shift-click select several thumbnails; `r` / `l` then rotate all of them. `u` (or `Ctrl+Z`, or Undo
-  in the note after deleting) undoes the last deletion or move, until the
+- **Rotation** in 90° steps, of the current page or all pages
+- **Deleting and reordering pages**: with the thumbnails open, selected
+  pages can be deleted, and dragging thumbnails moves their pages (the list
+  scrolls when dragging near its edge). Ctrl-click and Shift-click select
+  several thumbnails, to rotate or delete them together. The last deletion
+  or move can be undone (also from the note after deleting), until the
   document is saved
-- **Saving**: `s` writes changes (page rotations, deletions and the new page
-  order) back into the PDF, only if there are any. The title shows “Edited” while changes are
-  pending, and closing or quitting asks whether to save
+- **Saving** writes changes (page rotations, deletions and the new page
+  order) back into the PDF, only if there are any. The title shows “Edited”
+  while changes are pending, and closing or quitting asks whether to save
 - **Text selection** with the mouse (drag; double-click for a word,
-  triple-click for a line), or `v` / `V` for the text of the current page /
-  the whole document, highlighted in blue
-- **Copy** with `y` to the clipboard; mouse selections also go to the
-  primary selection for middle-click paste
+  triple-click for a line), or of the text of the current page or the
+  whole document, highlighted in blue
+- **Copy** to the clipboard; mouse selections also go to the primary
+  selection for middle-click paste
 - **ratatui-style footer** listing the main shortcuts. Every entry is
   clickable, so these commands also work with the mouse. The right side shows
   what is selected
 - **Right-click menu** with copy, selection, zoom, rotation and save
 - **Images** (PNG, JPEG, JPEG XL, TIFF, HEIC) open as documents of one
   page, and can be inserted as pages: see [Opening files](#opening-files)
-- **Text recognition (OCR)** (`t`) with [Tesseract](https://github.com/tesseract-ocr/tesseract),
+- **Text recognition (OCR)** with [Tesseract](https://github.com/tesseract-ocr/tesseract),
   for scans: see [Recognizing text](#recognizing-text)
-- **Help** (`?`): about the app, the open document, all shortcuts and mouse gestures in one dialog
+- **Help**: about the app, the open document, all shortcuts and mouse gestures in one dialog
 
 ## Keyboard
 
