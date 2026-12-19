@@ -69,6 +69,10 @@ Built with GTK 4, libadwaita and Poppler.
   next to the thumbnails, as a tree of chapters and sections. A click on an
   entry turns to it (and back again afterwards), and the entry of the page
   shown stays highlighted
+- **Attachments**: files embedded in a PDF (an e-invoice's XML, say) are
+  listed in the sidebar with their size and description, and each can be
+  saved to a file. A toast says when a document has any. Makula never
+  opens or runs them
 - **Links**: a click on a link turns to the page it points to, scrolled to
   the spot when zoomed in, and back again afterwards; web and mail links
   open in the browser or mail program. The tooltip shows where a link leads

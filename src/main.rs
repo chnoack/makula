@@ -8,6 +8,7 @@
 //! viewer per file. Everything past the window — rendering, editing,
 //! saving — lives under `viewer` and the modules it depends on.
 
+mod attachments;
 mod commands;
 mod contents;
 mod dialogs;

@@ -131,6 +131,7 @@ impl Viewer {
         }
         self.0.stack.set_visible_child_name("document");
         self.0.canvas.grab_focus();
+        self.mention_attachments();
     }
 
     /// Where the document's file is shown now, to open it there again.
@@ -180,6 +181,80 @@ impl Viewer {
             self.0.state.borrow_mut().pan = (x * layout.scale, y * layout.scale);
             self.0.canvas.queue_draw();
         }
+    }
+
+    /// Say that the document just opened has attachments, if it has.
+    fn mention_attachments(&self) {
+        let count = {
+            let state = self.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return;
+            };
+            if doc.image.is_some() || !doc.document.has_attachments() {
+                return;
+            }
+            doc.document.n_attachments()
+        };
+        let title = match count {
+            1 => "The document has an attached file".to_owned(),
+            n => format!("The document has {n} attached files"),
+        };
+        let toast = adw::Toast::builder()
+            .title(title)
+            .button_label("Show")
+            .timeout(6)
+            .build();
+        let weak = self.weak();
+        toast.connect_button_clicked(move |_| {
+            if let Some(viewer) = Self::upgrade(&weak)
+                && !viewer.shows_side("attachments")
+            {
+                viewer.show_side("attachments");
+            }
+        });
+        self.0.toasts.add_toast(toast);
+    }
+
+    /// Whether the sidebar shows `view`.
+    pub(super) fn shows_side(&self, view: &str) -> bool {
+        self.0.split.shows_sidebar()
+            && self.0.side_stack.visible_child_name().as_deref() == Some(view)
+    }
+
+    /// Ask where to save attachment `index`, called `name`, and save it
+    /// there. It is never opened.
+    pub(super) fn save_attachment(&self, index: usize, name: &str) {
+        let (document, folder) = {
+            let state = self.0.state.borrow();
+            let Some(doc) = state.doc.as_ref() else {
+                return;
+            };
+            (doc.document.clone(), doc.file.parent())
+        };
+        let mut dialog = gtk::FileDialog::builder()
+            .title("Save Attachment")
+            .modal(true)
+            .initial_name(name);
+        if let Some(folder) = &folder {
+            dialog = dialog.initial_folder(folder);
+        }
+        let weak = self.weak();
+        dialog.build().save(
+            Some(&self.0.window),
+            gio::Cancellable::NONE,
+            move |result| {
+                let (Some(viewer), Some(path)) =
+                    (Self::upgrade(&weak), result.ok().and_then(|f| f.path()))
+                else {
+                    return;
+                };
+                let label = file_label(Some(&path));
+                match crate::attachments::save(&document, index, &path) {
+                    Ok(()) => viewer.toast(&format!("Saved “{label}”")),
+                    Err(message) => viewer.toast(&format!("Could not save “{label}”: {message}")),
+                }
+            },
+        );
     }
 
     /// Ask for the password of the encrypted PDF `name`, then call `then`
@@ -397,10 +472,24 @@ impl Viewer {
         self.0
             .contents
             .set_entries(crate::outline::outline(&doc.document));
-        self.0.side_switcher.set_visible(doc.has_outline);
-        if !doc.has_outline {
-            self.0.side_stack.set_visible_child_name("pages");
+        let attachments = crate::attachments::list(&doc.document);
+        self.0.attachments.set_items(&attachments);
+        // Only the views the document has content for.
+        let stack = &self.0.side_stack;
+        for (name, shown) in [
+            ("contents", doc.has_outline),
+            ("attachments", !attachments.is_empty()),
+        ] {
+            if let Some(child) = stack.child_by_name(name) {
+                stack.page(&child).set_visible(shown);
+                if !shown && stack.visible_child_name().as_deref() == Some(name) {
+                    stack.set_visible_child_name("pages");
+                }
+            }
         }
+        self.0
+            .side_switcher
+            .set_visible(doc.has_outline || !attachments.is_empty());
         {
             let mut state = self.0.state.borrow_mut();
             state.doc = Some(doc);

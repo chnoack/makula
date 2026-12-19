@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
+use crate::attachments::Attachments;
 use crate::commands::{self, COMMANDS, Command};
 use crate::contents::Contents;
 use crate::dialogs;
@@ -113,6 +114,7 @@ struct Inner {
     pointer_moves: Cell<u64>,
     sidebar: Sidebar,
     contents: Contents,
+    attachments: Attachments,
     /// Thumbnails ("pages") or table of contents ("contents").
     side_stack: gtk::Stack,
     side_switcher: gtk::StackSwitcher,
@@ -183,6 +185,8 @@ impl Viewer {
         let side_stack = gtk::Stack::builder().vexpand(true).build();
         side_stack.add_titled(&sidebar.widget, Some("pages"), "Pages");
         side_stack.add_titled(&contents.widget, Some("contents"), "Contents");
+        let attachments = Attachments::new();
+        side_stack.add_titled(&attachments.widget, Some("attachments"), "Attachments");
         let side_switcher = gtk::StackSwitcher::builder()
             .stack(&side_stack)
             .halign(gtk::Align::Center)
@@ -269,6 +273,7 @@ impl Viewer {
             pointer_moves: Cell::default(),
             sidebar,
             contents,
+            attachments,
             side_stack,
             side_switcher,
             search_bar,
@@ -288,6 +293,13 @@ impl Viewer {
             print_settings: RefCell::default(),
             recognizable: RefCell::default(),
         }));
+
+        let weak = viewer.weak();
+        viewer.0.attachments.connect_save(move |index, name| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.save_attachment(index, &name);
+            }
+        });
 
         // The table of contents leads to pages of the document's own file.
         let weak = viewer.weak();
@@ -577,7 +589,7 @@ impl Viewer {
 
     /// Show the sidebar with `view`, "pages" or "contents"; hide it if it
     /// already shows that.
-    fn show_side(&self, view: &str) {
+    pub(super) fn show_side(&self, view: &str) {
         let shown = self.0.split.shows_sidebar();
         if shown && self.0.side_stack.visible_child_name().as_deref() == Some(view) {
             self.show_sidebar(false);

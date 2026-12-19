@@ -182,7 +182,7 @@ pub(crate) fn inherited_rotation(doc: &Document, page: ObjectId) -> i64 {
 
 /// A path next to `path` to write to before the atomic rename, distinct per
 /// process so two instances saving at once don't collide.
-fn temp_path(path: &Path) -> PathBuf {
+pub(crate) fn temp_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
