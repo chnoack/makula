@@ -241,6 +241,7 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>)
         ("Follow a link", &["Click the link"]),
         ("Turn pages (pan when zoomed in)", &["Scroll", "‹ ›"]),
         ("Go to a page", &["Click thumbnail"]),
+        ("Go to a chapter", &["Click in Contents"]),
         ("Zoom", &["Ctrl+Scroll", "Pinch"]),
         ("Rotate the page", &["↺ ↻"]),
         ("Open a document", &["Drop file"]),

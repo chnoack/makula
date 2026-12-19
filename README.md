@@ -52,6 +52,10 @@ Built with GTK 4, libadwaita and Poppler.
 - **ratatui-style footer** listing the main shortcuts. Every entry is
   clickable, so these commands also work with the mouse. The right side shows
   what is selected
+- **Table of contents**: for documents that have one, the sidebar shows it
+  next to the thumbnails, as a tree of chapters and sections. A click on an
+  entry turns to it (and back again afterwards), and the entry of the page
+  shown stays highlighted
 - **Links**: a click on a link turns to the page it points to, scrolled to
   the spot when zoomed in, and back again afterwards; web and mail links
   open in the browser or mail program. The tooltip shows where a link leads
@@ -77,6 +81,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `Home` / `End`, `g` / `G` | First / last page                                            |
 | `b`, `Alt+←`              | Back to where a link was followed from                       |
 | `m`                       | Show / hide the page thumbnails                              |
+| `c`                       | Show / hide the table of contents (documents that have one)  |
 | `/`                       | Search; `Enter` / `Shift+Enter` for next / previous match    |
 | `n` / `N`                 | Next / previous search match                                 |
 | `+` / `-`                 | Zoom in / out (also `=`, keypad `+` `-`, `Ctrl++`, `Ctrl+-`) |
@@ -109,6 +114,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | Shift + wheel            | Pan sideways when zoomed in                              |
 | Ctrl (Cmd) + scroll, pinch | Zoom around the pointer                                |
 | Click a thumbnail        | Go to that page                                          |
+| Click a contents entry   | Go to its chapter or section; the arrow opens and closes it |
 | Right-click on the page  | Copy, select page / all, zoom (incl. fit page / width), rotate page / all pages, save, save as |
 | Ctrl / Shift-click a thumbnail | Add it to the selection / select the range up to it |
 | Drag a thumbnail         | Move its page (or all selected pages, in their order): dropped on the upper half of another thumbnail it goes before that page, on the lower half after it |

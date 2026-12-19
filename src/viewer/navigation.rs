@@ -128,7 +128,7 @@ impl Viewer {
     /// pages selected in the thumbnails while they are open, otherwise the
     /// current page.
     pub(super) fn chosen_pages(&self) -> Vec<i32> {
-        let selected = if self.0.split.shows_sidebar() {
+        let selected = if self.shows_thumbnails() {
             self.0.sidebar.selected()
         } else {
             Vec::new()

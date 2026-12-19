@@ -8,7 +8,7 @@ use gtk::prelude::*;
 use crate::commands::{COMMANDS, Command};
 
 /// Commands whose hint is hidden until `Footer::set_shown` shows it.
-const ON_DEMAND: [Command; 1] = [Command::Ocr];
+const ON_DEMAND: [Command; 2] = [Command::Ocr, Command::Contents];
 
 /// The status bar: a scrollable row of hint buttons plus a status label.
 pub struct Footer {

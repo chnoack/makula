@@ -9,6 +9,7 @@
 //! saving — lives under `viewer` and the modules it depends on.
 
 mod commands;
+mod contents;
 mod dialogs;
 mod export;
 mod footer;
@@ -19,6 +20,7 @@ mod layout;
 mod links;
 mod markup;
 mod ocr;
+mod outline;
 mod page;
 mod redact;
 mod render;

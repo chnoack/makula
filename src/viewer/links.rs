@@ -71,8 +71,21 @@ impl Viewer {
         let Some(link) = self.link_under(x, y) else {
             return false;
         };
-        match link.target {
-            Target::Page { index, top } => self.follow_to_page(index, top),
+        let file = self
+            .0
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .map_or(0, |d| d.current.file);
+        self.follow(link.target, file);
+        true
+    }
+
+    /// Go where `target` leads; its pages are those of `file`.
+    pub(super) fn follow(&self, target: Target, file: usize) {
+        match target {
+            Target::Page { index, top } => self.follow_to_page(PageRef { file, index }, top),
             Target::Step(step) => self.go_to(
                 |current, n| match step {
                     Step::Next => current + 1,
@@ -95,20 +108,15 @@ impl Viewer {
             }
             Target::Unsupported(what) => self.toast(&format!("Makula does not follow {what}")),
         }
-        true
     }
 
-    /// Turn to page `index` of the current page's file, `top` points below
-    /// its top if given, remembering where to go back to.
-    fn follow_to_page(&self, index: i32, top: Option<f64>) {
+    /// Turn to `page`, `top` points below its top if given, remembering
+    /// where to go back to.
+    fn follow_to_page(&self, page: PageRef, top: Option<f64>) {
         let (position, from) = {
             let state = self.0.state.borrow();
             let Some(doc) = state.doc.as_ref() else {
                 return;
-            };
-            let page = PageRef {
-                file: doc.current.file,
-                index,
             };
             (doc.pages.position_of(page), (doc.current, state.pan.1))
         };

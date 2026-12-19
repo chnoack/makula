@@ -58,7 +58,7 @@ pub fn links(document: &poppler::Document, page: &poppler::Page) -> Vec<Link> {
                 return None;
             }
             // SAFETY: as above: `action` belongs to the mapping.
-            let target = unsafe { target(document, action) };
+            let target = unsafe { action_target(document, action) };
             // Poppler measures from the bottom left, the selection from
             // the top left.
             Some(Link {
@@ -78,7 +78,7 @@ pub fn at(links: &[Link], point: (f64, f64)) -> Option<&Link> {
 ///
 /// # Safety
 /// `text` is null or a NUL-terminated string alive during the call.
-unsafe fn text(text: *const std::ffi::c_char) -> Option<String> {
+pub(crate) unsafe fn text(text: *const std::ffi::c_char) -> Option<String> {
     // SAFETY: as the caller promises.
     (!text.is_null()).then(|| {
         unsafe { CStr::from_ptr(text) }
@@ -87,11 +87,14 @@ unsafe fn text(text: *const std::ffi::c_char) -> Option<String> {
     })
 }
 
-/// Where `action` leads.
+/// Where `action`, a link's or an outline entry's, leads.
 ///
 /// # Safety
-/// `action` points to a valid `PopplerAction` of a page of `document`.
-unsafe fn target(document: &poppler::Document, action: *const ffi::PopplerAction) -> Target {
+/// `action` points to a valid `PopplerAction` of `document`.
+pub(crate) unsafe fn action_target(
+    document: &poppler::Document,
+    action: *const ffi::PopplerAction,
+) -> Target {
     // SAFETY: every member of the union starts with its type; the member
     // read below is the one that type names.
     unsafe {
@@ -163,14 +166,14 @@ unsafe fn destination(document: &poppler::Document, dest: *const ffi::PopplerDes
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use lopdf::{Object, Stream, dictionary};
 
     /// Two 200 × 300 pages. Page 1 links to page 2 at 100 points below its
     /// top, to the destination "end" (page 2, whole page), to a web page,
     /// to the next page by name, and to a program; page 2 has no links.
-    fn document() -> poppler::Document {
+    pub(crate) fn document() -> poppler::Document {
         let mut doc = lopdf::Document::with_version("1.7");
         let pages = doc.new_object_id();
         let content = doc.add_object(Stream::new(dictionary! {}, Vec::new()));

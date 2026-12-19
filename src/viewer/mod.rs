@@ -12,6 +12,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::commands::{self, COMMANDS, Command};
+use crate::contents::Contents;
 use crate::dialogs;
 use crate::footer::Footer;
 use crate::layout::{self, PageLayout, Zoom};
@@ -101,6 +102,10 @@ struct Inner {
     footer: Footer,
     split: adw::OverlaySplitView,
     sidebar: Sidebar,
+    contents: Contents,
+    /// Thumbnails ("pages") or table of contents ("contents").
+    side_stack: gtk::Stack,
+    side_switcher: gtk::StackSwitcher,
     search_bar: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
     search_label: gtk::Label,
@@ -159,9 +164,25 @@ impl Viewer {
             .transition_type(gtk::StackTransitionType::Crossfade)
             .build();
         stack.add_named(&empty_page(), Some("empty"));
+        // The sidebar shows the thumbnails or the table of contents; the
+        // switcher between them only for documents that have one.
         let sidebar = Sidebar::new();
+        let contents = Contents::new();
+        let side_stack = gtk::Stack::builder().vexpand(true).build();
+        side_stack.add_titled(&sidebar.widget, Some("pages"), "Pages");
+        side_stack.add_titled(&contents.widget, Some("contents"), "Contents");
+        let side_switcher = gtk::StackSwitcher::builder()
+            .stack(&side_stack)
+            .halign(gtk::Align::Center)
+            .margin_top(6)
+            .margin_bottom(6)
+            .visible(false)
+            .build();
+        let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        side.append(&side_switcher);
+        side.append(&side_stack);
         let split = adw::OverlaySplitView::builder()
-            .sidebar(&sidebar.widget)
+            .sidebar(&side)
             .content(&canvas)
             .show_sidebar(false)
             .min_sidebar_width(150.0)
@@ -232,6 +253,9 @@ impl Viewer {
             footer,
             split,
             sidebar,
+            contents,
+            side_stack,
+            side_switcher,
             search_bar,
             search_entry,
             search_label,
@@ -248,6 +272,23 @@ impl Viewer {
             ocr_languages: RefCell::default(),
             recognizable: RefCell::default(),
         }));
+
+        // The table of contents leads to pages of the document's own file.
+        let weak = viewer.weak();
+        viewer.0.contents.connect_follow(move |target| {
+            if let Some(viewer) = Self::upgrade(&weak) {
+                viewer.follow(target, 0);
+            }
+        });
+        let weak = viewer.weak();
+        viewer
+            .0
+            .side_stack
+            .connect_visible_child_name_notify(move |_| {
+                if let Some(viewer) = Self::upgrade(&weak) {
+                    viewer.refresh();
+                }
+            });
 
         let weak = viewer.weak();
         viewer.0.sidebar.connect_selection_changed(move |target| {
@@ -402,7 +443,8 @@ impl Viewer {
             }
             Command::ScrollDown => self.scroll_vertically(KEY_SCROLL_STEP),
             Command::ScrollUp => self.scroll_vertically(-KEY_SCROLL_STEP),
-            Command::ToggleSidebar => self.show_sidebar(!self.0.split.shows_sidebar()),
+            Command::ToggleSidebar => self.show_side("pages"),
+            Command::Contents => self.show_side("contents"),
             Command::ScrollRight => self.scroll_horizontally(KEY_SCROLL_STEP),
             Command::ScrollLeft => self.scroll_horizontally(-KEY_SCROLL_STEP),
             Command::ZoomIn => self.zoom_step(true, None),
@@ -503,6 +545,25 @@ impl Viewer {
         self.refresh();
     }
 
+    /// Show the sidebar with `view`, "pages" or "contents"; hide it if it
+    /// already shows that.
+    fn show_side(&self, view: &str) {
+        let shown = self.0.split.shows_sidebar();
+        if shown && self.0.side_stack.visible_child_name().as_deref() == Some(view) {
+            self.show_sidebar(false);
+        } else {
+            self.0.side_stack.set_visible_child_name(view);
+            self.show_sidebar(true);
+        }
+    }
+
+    /// Whether the page thumbnails are on screen: their selection counts
+    /// only then.
+    pub(super) fn shows_thumbnails(&self) -> bool {
+        self.0.split.shows_sidebar()
+            && self.0.side_stack.visible_child_name().as_deref() == Some("pages")
+    }
+
     /// Sync the widgets with the state and redraw the page.
     fn update_view(&self) {
         self.refresh();
@@ -515,6 +576,31 @@ impl Viewer {
         let current = self.current_page();
         if let Some(index) = current {
             self.0.sidebar.select(index as u32);
+        }
+        let has_outline = self
+            .0
+            .state
+            .borrow()
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.has_outline);
+        self.0.footer.set_shown(Command::Contents, has_outline);
+        if let Some(current) = current
+            && self.0.split.shows_sidebar()
+            && self.0.side_stack.visible_child_name().as_deref() == Some("contents")
+        {
+            let state = self.0.state.borrow();
+            if let Some(doc) = state.doc.as_ref() {
+                self.0.contents.mark(
+                    |target| match target {
+                        crate::links::Target::Page { index, .. } => {
+                            doc.pages.position_of(crate::page::PageRef::own(*index))
+                        }
+                        _ => None,
+                    },
+                    current,
+                );
+            }
         }
     }
 
@@ -635,7 +721,7 @@ impl Viewer {
         Situation {
             scale,
             saving: self.0.saving.get(),
-            sidebar: self.0.split.shows_sidebar(),
+            sidebar: self.shows_thumbnails(),
             chosen_pages: self.chosen_pages().len(),
             search_bar: self.0.search_bar.is_search_mode(),
         }
@@ -836,6 +922,7 @@ fn enabled(command: Command, state: &State, situation: &Situation) -> bool {
         Command::PrevPage | Command::FirstPage => index > 0,
         Command::NextPage | Command::LastPage => index + 1 < doc.n_pages(),
         Command::Back => !doc.back.is_empty(),
+        Command::Contents => doc.has_outline,
         // Only for pages selected in the thumbnails, and never all.
         Command::DeletePage => {
             situation.sidebar
@@ -985,6 +1072,12 @@ mod tests {
     #[test]
     fn what_needs_something_to_act_on() {
         let mut state = opened("enabled-rules", &["one", "two", "three"]);
+        // A table of contents only where the document has one.
+        assert!(!enabled(Command::Contents, &state, &IDLE));
+        state.doc.as_mut().unwrap().has_outline = true;
+        assert!(enabled(Command::Contents, &state, &IDLE));
+        state.doc.as_mut().unwrap().has_outline = false;
+
         // Back only once a link was followed.
         assert!(!enabled(Command::Back, &state, &IDLE));
         let page = state.doc.as_ref().unwrap().current;

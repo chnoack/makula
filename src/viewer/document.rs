@@ -61,6 +61,8 @@ pub(super) struct OpenDocument {
     /// The password the document was opened with (encrypted PDFs only),
     /// kept in memory for saving and reloading.
     pub(super) password: Option<String>,
+    /// Whether the document has a table of contents.
+    pub(super) has_outline: bool,
     /// The links of `current`, read when first asked for.
     links: RefCell<Option<(PageRef, Vec<Link>)>>,
     /// Where links were followed from, the latest last: the page and how
@@ -233,6 +235,7 @@ impl OpenDocument {
             .ok_or_else(|| LoadError::Failed(format!("“{name}” has no pages")))?;
         let uri = file.uri().to_string();
         let owned_password = password.map(str::to_owned);
+        let has_outline = crate::outline::has_outline(&document);
         Ok(OpenDocument {
             view: Worker::spawn(uri.clone(), owned_password.clone()),
             background: Worker::spawn(uri, owned_password),
@@ -251,6 +254,7 @@ impl OpenDocument {
             ocr: Vec::new(),
             twin: None,
             history: Vec::new(),
+            has_outline,
             links: RefCell::default(),
             back: Vec::new(),
             password: password.map(str::to_owned),

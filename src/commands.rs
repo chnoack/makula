@@ -21,6 +21,7 @@ pub enum Command {
     ScrollLeft,
     ScrollRight,
     ToggleSidebar,
+    Contents,
     ZoomIn,
     ZoomOut,
     ZoomFit,
@@ -184,6 +185,15 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Show page thumbnails (↑ ↓ then move between pages)",
         keys: &["m"],
         footer: Some(("m", "Pages")),
+    },
+    CommandInfo {
+        command: Command::Contents,
+        action: "contents",
+        group: Group::Navigation,
+        description: "Show the table of contents, if the document has one",
+        keys: &["c"],
+        // Shown only for documents with one: see `Footer::set_shown`.
+        footer: Some(("c", "Contents")),
     },
     CommandInfo {
         command: Command::ZoomIn,
@@ -500,6 +510,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::Left | Key::KP_Left => Some(ScrollLeft),
         Key::Right | Key::KP_Right => Some(ScrollRight),
         Key::m => Some(ToggleSidebar),
+        Key::c => Some(Contents),
         Key::b => Some(Back),
         Key::slash | Key::KP_Divide => Some(Search),
         Key::n => Some(SearchNext),
@@ -564,6 +575,7 @@ mod tests {
         assert_eq!(for_key(Key::o, primary_modifier()), Some(Command::Open));
         assert_eq!(for_key(Key::s, none), Some(Command::Save));
         assert_eq!(for_key(Key::m, none), Some(Command::ToggleSidebar));
+        assert_eq!(for_key(Key::c, none), Some(Command::Contents));
         assert_eq!(for_key(Key::slash, none), Some(Command::Search));
         // "/" is Shift+7 on German layouts.
         assert_eq!(for_key(Key::slash, M::SHIFT_MASK), Some(Command::Search));
@@ -659,6 +671,7 @@ mod tests {
             Command::ScrollLeft,
             Command::ScrollRight,
             Command::ToggleSidebar,
+            Command::Contents,
             Command::ZoomIn,
             Command::ZoomOut,
             Command::ZoomFit,

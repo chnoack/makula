@@ -333,6 +333,13 @@ impl Viewer {
             doc.pages.as_slice(),
             doc.background.clone(),
         );
+        self.0
+            .contents
+            .set_entries(crate::outline::outline(&doc.document));
+        self.0.side_switcher.set_visible(doc.has_outline);
+        if !doc.has_outline {
+            self.0.side_stack.set_visible_child_name("pages");
+        }
         {
             let mut state = self.0.state.borrow_mut();
             state.doc = Some(doc);
