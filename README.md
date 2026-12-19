@@ -50,6 +50,10 @@ Built with GTK 4, libadwaita and Poppler.
   zoom and scroll position it was left at. The last 1000 files are kept in
   `~/.local/state/makula/positions` (or under `$XDG_STATE_HOME`); delete
   that file to forget them
+- **Two pages side by side** (`2`): pages in pairs, 1–2, 3–4 and so on,
+  zoomed, scrolled and turned together. Everything works on both: a click
+  on a page makes it the one that selecting, marking, rotating and the
+  right-click menu act on
 - **Presentation mode** (`f`): the page alone, fitted to the full screen
   on black, without bars or sidebar; arrow keys, `Space`, `Page Down` (as
   presentation remotes send) or a click turn pages, the pointer hides when
@@ -105,6 +109,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `+` / `-`                 | Zoom in / out (also `=`, keypad `+` `-`, `Ctrl++`, `Ctrl+-`) |
 | `0`                       | Fit the page to the window (also `Ctrl+0`)                   |
 | `w`                       | Toggle between fitting the page's width and the whole page   |
+| `2`                       | Two pages side by side (1–2, 3–4, …), or one                 |
 | `r` / `l`                 | Rotate the current page (or the selected thumbnails) 90° right / left |
 | `R` / `L`                 | Rotate all pages 90° right / left                            |
 | `Delete`                  | Delete the pages selected in the thumbnails                  |

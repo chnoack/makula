@@ -79,6 +79,7 @@ impl Viewer {
         drag.connect_drag_begin(move |_, x, y| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.0.canvas.grab_focus();
+                viewer.focus_page_at(x, y);
                 let tool = {
                     let mut state = viewer.0.state.borrow_mut();
                     state.pressed_with = state.tool;
@@ -119,7 +120,7 @@ impl Viewer {
                         {
                             // Presenting, a click elsewhere turns the page.
                             if !viewer.follow_link_at(x, y) && viewer.is_presenting() {
-                                viewer.go_to(|current, _| current + 1, 0.0);
+                                viewer.turn(true, 0.0);
                             }
                         }
                     }
@@ -136,6 +137,8 @@ impl Viewer {
             if let Some(viewer) = Self::upgrade(&weak)
                 && viewer.0.state.borrow().doc.is_some()
             {
+                // Its commands act on the page clicked.
+                viewer.focus_page_at(x, y);
                 let menu = &viewer.0.context_menu;
                 menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 menu.popup();
@@ -186,7 +189,9 @@ impl Viewer {
         motion.connect_motion(move |_, x, y| {
             if let Some(viewer) = Self::upgrade(&weak) {
                 viewer.0.state.borrow_mut().pointer = Some((x, y));
-                let over_page = viewer.layout().is_some_and(|l| l.contains(x, y));
+                let over_page = viewer.layouts().is_some_and(|(l, facing)| {
+                    l.contains(x, y) || facing.is_some_and(|f| f.layout.contains(x, y))
+                });
                 let drawing = viewer.0.state.borrow().tool.draws();
                 let over_markup = !drawing && over_page && viewer.markup_under(x, y).is_some();
                 let link = (!drawing && !over_markup)

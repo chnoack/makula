@@ -17,6 +17,7 @@ use crate::contents::Contents;
 use crate::dialogs;
 use crate::footer::Footer;
 use crate::layout::{self, PageLayout, Zoom};
+use crate::page::PageRef;
 use crate::search::Search;
 use crate::selection::Selection;
 use crate::sidebar::Sidebar;
@@ -59,6 +60,8 @@ struct State {
     scroll_acc: f64,
     zoom: Zoom,
     pan: (f64, f64),
+    /// Two pages side by side.
+    two_pages: bool,
     /// The page (position) a file was left at and its scroll offsets in
     /// points, to scroll to once the canvas has its size.
     restore: Option<(i32, (f64, f64))>,
@@ -124,7 +127,7 @@ struct Inner {
     state: RefCell<State>,
     /// The bitmap last painted to the canvas, kept to avoid a blank page
     /// while a new one renders (see `draw.rs`).
-    rendered: RefCell<Option<Rendered>>,
+    rendered: RefCell<Vec<Rendered>>,
     /// What the worker is rendering or last failed, so `draw` does not
     /// resubmit a request already in flight.
     render_jobs: RefCell<RenderJobs>,
@@ -469,23 +472,20 @@ impl Viewer {
             return;
         }
         match command {
-            Command::NextPage => self.go_to(|current, _| current + 1, 0.0),
-            Command::PrevPage => self.go_to(|current, _| current - 1, 0.0),
+            Command::NextPage => self.turn(true, 0.0),
+            Command::PrevPage => self.turn(false, 0.0),
             Command::FirstPage => self.go_to(|_, _| 0, 0.0),
             Command::LastPage => self.go_to(|_, n| n - 1, 0.0),
             Command::Back => self.go_back(),
             // With the thumbnails open, ↑ / ↓ move between pages like in Preview.
-            Command::ScrollDown if self.0.split.shows_sidebar() => {
-                self.go_to(|current, _| current + 1, 0.0)
-            }
-            Command::ScrollUp if self.0.split.shows_sidebar() => {
-                self.go_to(|current, _| current - 1, 0.0)
-            }
+            Command::ScrollDown if self.0.split.shows_sidebar() => self.turn(true, 0.0),
+            Command::ScrollUp if self.0.split.shows_sidebar() => self.turn(false, 0.0),
             Command::ScrollDown => self.scroll_vertically(KEY_SCROLL_STEP),
             Command::ScrollUp => self.scroll_vertically(-KEY_SCROLL_STEP),
             Command::ToggleSidebar => self.show_side("pages"),
             Command::Contents => self.show_side("contents"),
             Command::Present => self.toggle_presenting(),
+            Command::TwoPages => self.toggle_two_pages(),
             Command::ScrollRight => self.scroll_horizontally(KEY_SCROLL_STEP),
             Command::ScrollLeft => self.scroll_horizontally(-KEY_SCROLL_STEP),
             Command::ZoomIn => self.zoom_step(true, None),
@@ -689,9 +689,14 @@ impl Viewer {
         } else {
             format!(" · {degrees}°")
         };
+        let first = first_shown(doc.position(), state.two_pages);
+        let pages = if state.two_pages && first + 1 < doc.n_pages() {
+            format!("Pages {}–{}", first + 1, first + 2)
+        } else {
+            format!("Page {}", doc.position() + 1)
+        };
         self.0.title.set_subtitle(&format!(
-            "Page {} of {} · {}%{rotated}",
-            doc.position() + 1,
+            "{pages} of {} · {}%{rotated}",
             doc.n_pages(),
             (scale * 100.0).round()
         ));
@@ -772,17 +777,60 @@ impl Viewer {
     /// Where and at what scale the current page sits on the canvas, from its
     /// size, the canvas size and the zoom/pan state. `None` with no document.
     fn layout(&self) -> Option<PageLayout> {
+        self.layouts().map(|(current, _)| current)
+    }
+
+    /// The current page's layout and, in two-page view, the facing page
+    /// with its own.
+    fn layouts(&self) -> Option<(PageLayout, Option<Facing>)> {
         let state = self.0.state.borrow();
-        let (w, h) = state.doc.as_ref()?.display_size();
-        Some(PageLayout::place(
-            self.0.canvas.width() as f64,
-            self.0.canvas.height() as f64,
-            w,
-            h,
-            state.zoom,
-            state.pan,
+        let doc = state.doc.as_ref()?;
+        let (w, h) = doc.display_size();
+        let canvas = (self.0.canvas.width() as f64, self.0.canvas.height() as f64);
+        let facing = state.two_pages.then(|| doc.facing()).flatten();
+        let Some((page_ref, page, on_left)) = facing else {
+            let alone = PageLayout::place(canvas.0, canvas.1, w, h, state.zoom, state.pan);
+            return Some((alone, None));
+        };
+        let other = doc.display_size_of(page_ref, &page);
+        let (sizes, current_on_left) = if on_left {
+            ((other, (w, h)), false)
+        } else {
+            (((w, h), other), true)
+        };
+        let (left, right) =
+            layout::place_spread(canvas.0, canvas.1, sizes.0, sizes.1, state.zoom, state.pan);
+        let (current, layout) = if current_on_left {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        Some((
+            current,
+            Some(Facing {
+                page_ref,
+                page,
+                layout,
+            }),
         ))
     }
+}
+
+/// The first page shown with the page at `position`: itself, or in
+/// two-page view the first of its pair.
+fn first_shown(position: i32, two_pages: bool) -> i32 {
+    if two_pages {
+        position - position % 2
+    } else {
+        position
+    }
+}
+
+/// The page facing the current one in two-page view.
+struct Facing {
+    page_ref: PageRef,
+    page: poppler::Page,
+    layout: PageLayout,
 }
 
 /// A button running `command`, with `label` and the command's first
@@ -913,6 +961,7 @@ fn context_menu_model() -> gio::Menu {
             ("Zoom Out", Command::ZoomOut),
             ("Zoom to Fit", Command::ZoomFit),
             ("Zoom to Width", Command::ZoomFitWidth),
+            ("Two Pages Side by Side", Command::TwoPages),
             ("Present", Command::Present),
         ],
         &[
@@ -961,14 +1010,17 @@ fn enabled(command: Command, state: &State, situation: &Situation) -> bool {
     let Some(doc) = state.doc.as_ref() else {
         return matches!(command, Command::Open | Command::Help | Command::Quit);
     };
-    let index = doc.position();
+    // In two-page view, the first page of the pair shown.
+    let index = first_shown(doc.position(), state.two_pages);
     let has_matches = state.search.as_ref().is_some_and(|s| s.total() > 0);
     match command {
         Command::PrevPage | Command::FirstPage => index > 0,
-        Command::NextPage | Command::LastPage => index + 1 < doc.n_pages(),
+        Command::NextPage | Command::LastPage => {
+            index + if state.two_pages { 2 } else { 1 } < doc.n_pages()
+        }
         Command::Back => !doc.back.is_empty(),
         Command::Contents => doc.has_outline,
-        Command::Present => true,
+        Command::Present | Command::TwoPages => true,
         // Only for pages selected in the thumbnails, and never all.
         Command::DeletePage => {
             situation.sidebar
@@ -1063,6 +1115,34 @@ mod tests {
         for command in [Command::Open, Command::Help, Command::Quit] {
             assert!(enabled.contains(&command), "{command:?}");
         }
+    }
+
+    #[test]
+    fn two_pages_turn_by_pairs() {
+        assert_eq!(first_shown(0, true), 0);
+        assert_eq!(first_shown(1, true), 0);
+        assert_eq!(first_shown(4, true), 4);
+        assert_eq!(first_shown(5, false), 5);
+
+        let mut state = opened("enabled-two-pages", &["one", "two", "three"]);
+        state.two_pages = true;
+        // Pages 1–2: on to page 3, alone.
+        assert!(enabled(Command::NextPage, &state, &IDLE));
+        assert!(!enabled(Command::PrevPage, &state, &IDLE));
+        // The second page of the pair is no further on.
+        state.doc.as_mut().unwrap().show_position(1);
+        assert!(!enabled(Command::PrevPage, &state, &IDLE));
+        assert!(enabled(Command::NextPage, &state, &IDLE));
+        // Page 3: the last, alone.
+        state.doc.as_mut().unwrap().show_position(2);
+        assert!(!enabled(Command::NextPage, &state, &IDLE));
+        assert!(enabled(Command::PrevPage, &state, &IDLE));
+        assert!(state.doc.as_ref().unwrap().facing().is_none());
+        // Page 2 faces page 1, on its left.
+        state.doc.as_mut().unwrap().show_position(1);
+        let (page, _, on_left) = state.doc.as_ref().unwrap().facing().unwrap();
+        assert_eq!(Some(page), state.doc.as_ref().unwrap().pages.get(0));
+        assert!(on_left);
     }
 
     #[test]

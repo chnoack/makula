@@ -27,6 +27,7 @@ pub enum Command {
     ZoomOut,
     ZoomFit,
     ZoomFitWidth,
+    TwoPages,
     RotatePageRight,
     RotatePageLeft,
     RotateAllRight,
@@ -235,6 +236,14 @@ pub const COMMANDS: &[CommandInfo] = &[
         group: Group::Zoom,
         description: "Toggle between fitting the page's width and the whole page",
         keys: &["w"],
+        footer: None,
+    },
+    CommandInfo {
+        command: Command::TwoPages,
+        action: "two-pages",
+        group: Group::Zoom,
+        description: "Show two pages side by side (1–2, 3–4, …), or one",
+        keys: &["2"],
         footer: None,
     },
     CommandInfo {
@@ -548,6 +557,7 @@ pub fn for_key(key: gdk::Key, state: gdk::ModifierType) -> Option<Command> {
         Key::minus | Key::KP_Subtract => Some(ZoomOut),
         Key::_0 | Key::KP_0 => Some(ZoomFit),
         Key::w => Some(ZoomFitWidth),
+        Key::_2 | Key::KP_2 => Some(TwoPages),
         Key::space if shift => Some(PrevPage),
         Key::space => Some(NextPage),
         Key::Home | Key::KP_Home | Key::g => Some(FirstPage),
@@ -698,6 +708,7 @@ mod tests {
         );
         assert_eq!(for_key(Key::s, primary_modifier()), Some(Command::Save));
         assert_eq!(for_key(Key::w, none), Some(Command::ZoomFitWidth));
+        assert_eq!(for_key(Key::_2, none), Some(Command::TwoPages));
         assert_eq!(
             for_key(Key::minus, primary_modifier()),
             Some(Command::ZoomOut)
@@ -767,6 +778,7 @@ mod tests {
             Command::ZoomOut,
             Command::ZoomFit,
             Command::ZoomFitWidth,
+            Command::TwoPages,
             Command::RotatePageRight,
             Command::RotatePageLeft,
             Command::RotateAllRight,

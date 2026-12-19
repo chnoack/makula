@@ -10,7 +10,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{cairo, glib};
 
-use super::Viewer;
+use super::{OpenDocument, State, Viewer};
 use crate::highlight::Highlight;
 use crate::layout::PageLayout;
 use crate::markup::{self, Markup};
@@ -99,18 +99,44 @@ impl Viewer {
     /// resizing or pinching), then paints it followed by pending
     /// redactions, the text selection and search-match highlights.
     pub(super) fn draw(&self, cr: &cairo::Context, width: f64, height: f64) {
+        let Some((layout, facing)) = self.layouts() else {
+            return;
+        };
         let state = self.0.state.borrow();
         let Some(doc) = state.doc.as_ref() else {
             return;
         };
-        let (page_w, page_h) = doc.display_size();
-        let layout = PageLayout::place(width, height, page_w, page_h, state.zoom, state.pan);
-        let rotation = doc.rotation();
+        // The current page first, so it is rendered first.
+        self.draw_page(cr, doc, doc.current, layout, (width, height));
+        self.draw_marks(cr, &state, doc, doc.current, &doc.page, layout);
+        if let Some(facing) = &facing {
+            self.draw_page(cr, doc, facing.page_ref, facing.layout, (width, height));
+            self.draw_marks(
+                cr,
+                &state,
+                doc,
+                facing.page_ref,
+                &facing.page,
+                facing.layout,
+            );
+        }
+        self.0.force_render.set(false);
+    }
 
+    /// Draw the bitmap of `index`, placed at `layout`, asking for it to be
+    /// rendered as needed.
+    fn draw_page(
+        &self,
+        cr: &cairo::Context,
+        doc: &OpenDocument,
+        index: PageRef,
+        layout: PageLayout,
+        (width, height): (f64, f64),
+    ) {
+        let rotation = doc.rotation_of(index);
         // ---- page bitmap: render the visible area at device resolution ----
         let ds = device_scale(&self.0.canvas);
         let scale = layout.scale * ds;
-        let index = doc.current;
         let (vx0, vy0, vx1, vy1) = layout.visible(width, height);
         let needed = (
             (vx0 * ds).floor() as i32,
@@ -121,11 +147,11 @@ impl Viewer {
 
         let mut rendered = self.0.rendered.borrow_mut();
         let covered = rendered
-            .as_ref()
-            .is_some_and(|r| r.covers(index, rotation, scale, needed));
-        let rescaling = rendered.as_ref().is_some_and(|r| {
-            r.index == index && r.rotation == rotation && (r.scale - scale).abs() >= 1e-9
-        });
+            .iter()
+            .any(|r| r.covers(index, rotation, scale, needed));
+        let rescaling = rendered
+            .iter()
+            .any(|r| r.index == index && r.rotation == rotation && (r.scale - scale).abs() >= 1e-9);
 
         if !covered && needed.2 > needed.0 && needed.3 > needed.1 {
             if rescaling && !self.0.force_render.get() {
@@ -152,19 +178,19 @@ impl Viewer {
                     height: h.max(1),
                 };
                 if let Some(done) = self.request_render(&doc.view, request) {
-                    *rendered = Some(done);
+                    keep(&mut rendered, done);
                 }
             }
         }
-        self.0.force_render.set(false);
 
         cr.save().ok();
         cr.rectangle(layout.x, layout.y, layout.width(), layout.height());
         cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.fill_preserve().ok();
         if let Some(r) = rendered
-            .as_ref()
-            .filter(|r| r.index == index && r.rotation == rotation)
+            .iter()
+            .rev()
+            .find(|r| r.index == index && r.rotation == rotation)
         {
             cr.clip();
             // Logical pixels per rendered device pixel.
@@ -177,14 +203,30 @@ impl Viewer {
             }
         }
         cr.restore().ok();
+    }
 
+    /// Draw the marks on `index` (`page` being its poppler page), placed
+    /// at `layout`: redactions, highlights, markups, and on the current
+    /// page the selection and what is being drawn; and search matches.
+    fn draw_marks(
+        &self,
+        cr: &cairo::Context,
+        state: &State,
+        doc: &OpenDocument,
+        index: PageRef,
+        page: &poppler::Page,
+        layout: PageLayout,
+    ) {
+        let current = index == doc.current;
+        let rotation = doc.rotation_of(index);
         // ---- redactions: filled as they will be, outlined until saved ----
         let dragged = state
             .redact_drag
+            .filter(|_| current)
             .map(|(a, b)| Redaction::new(a, b, [1.0; 3]));
-        let pending: Vec<&Redaction> = doc.redactions_on(doc.current).collect();
+        let pending: Vec<&Redaction> = doc.redactions_on(index).collect();
         if !pending.is_empty() || dragged.is_some() {
-            let (w, h) = doc.page.size();
+            let (w, h) = page.size();
             cr.save().ok();
             cr.translate(layout.x, layout.y);
             cr.scale(layout.scale, layout.scale);
@@ -212,9 +254,9 @@ impl Viewer {
         }
 
         // ---- highlights: yellow, permanently marking text on saving ----
-        let highlighted: Vec<&Highlight> = doc.highlights_on(doc.current).collect();
+        let highlighted: Vec<&Highlight> = doc.highlights_on(index).collect();
         if !highlighted.is_empty() {
-            let (w, h) = doc.page.size();
+            let (w, h) = page.size();
             cr.save().ok();
             cr.translate(layout.x, layout.y);
             cr.scale(layout.scale, layout.scale);
@@ -234,10 +276,11 @@ impl Viewer {
         // ---- markups: a colored border around a faintly filled interior ----
         let dragged_markup = state
             .markup_drag
+            .filter(|_| current)
             .map(|(a, b)| Markup::new(a, b, markup::DEFAULT_COLOR));
-        let marked: Vec<&Markup> = doc.markups_on(doc.current).collect();
+        let marked: Vec<&Markup> = doc.markups_on(index).collect();
         if !marked.is_empty() || dragged_markup.is_some() {
-            let (w, h) = doc.page.size();
+            let (w, h) = page.size();
             cr.save().ok();
             cr.translate(layout.x, layout.y);
             cr.scale(layout.scale, layout.scale);
@@ -266,12 +309,16 @@ impl Viewer {
         }
 
         // ---- selection highlight (multiplied, so text stays crisp) ----
-        let rects = state
-            .selection
-            .highlight_rects(doc.current, &doc.page, layout.scale);
+        let rects = if current {
+            state
+                .selection
+                .highlight_rects(doc.current, &doc.page, layout.scale)
+        } else {
+            Vec::new()
+        };
         if !rects.is_empty() {
             // The rectangles are in unrotated page space at `layout.scale`.
-            let (w, h) = doc.page.size();
+            let (w, h) = page.size();
             cr.save().ok();
             cr.translate(layout.x, layout.y);
             cr.transform(rotation.matrix(w * layout.scale, h * layout.scale));
@@ -286,10 +333,10 @@ impl Viewer {
 
         // ---- search matches: yellow, the current one orange ----
         if let Some(search) = state.search.as_ref() {
-            let page_index = doc.position() as usize;
+            let page_index = doc.pages.position_of(index).unwrap_or(-1) as usize;
             let matches = search.matches_on(page_index);
             if !matches.is_empty() {
-                let (w, h) = doc.page.size();
+                let (w, h) = page.size();
                 cr.save().ok();
                 cr.translate(layout.x, layout.y);
                 cr.scale(layout.scale, layout.scale);
@@ -363,9 +410,7 @@ impl Viewer {
                     return glib::ControlFlow::Continue;
                 }
                 Poll::Ready(bitmap) => match Rendered::new(request, bitmap) {
-                    Some(rendered) => {
-                        viewer.0.rendered.replace(Some(rendered));
-                    }
+                    Some(rendered) => keep(&mut viewer.0.rendered.borrow_mut(), rendered),
                     None => jobs.failed = Some(request),
                 },
                 Poll::Failed => jobs.failed = Some(request),
@@ -391,6 +436,19 @@ impl Viewer {
                 viewer.0.canvas.queue_draw();
             }
         });
+    }
+}
+
+/// How many rendered pages are kept: those shown, and one more to show
+/// scaled while a new rendering is on its way.
+const KEPT_RENDERINGS: usize = 3;
+
+/// Keep `done`, in place of any older rendering of its page.
+fn keep(rendered: &mut Vec<Rendered>, done: Rendered) {
+    rendered.retain(|r| r.index != done.index);
+    rendered.push(done);
+    if rendered.len() > KEPT_RENDERINGS {
+        rendered.remove(0);
     }
 }
 

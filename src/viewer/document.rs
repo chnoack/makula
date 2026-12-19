@@ -63,6 +63,9 @@ pub(super) struct OpenDocument {
     pub(super) password: Option<String>,
     /// Whether the document has a table of contents.
     pub(super) has_outline: bool,
+    /// The page facing `current` in two-page view, kept to lay out and
+    /// draw it without loading it again.
+    facing: RefCell<Option<(PageRef, poppler::Page)>>,
     /// The links of `current`, read when first asked for.
     links: RefCell<Option<(PageRef, Vec<Link>)>>,
     /// Where links were followed from, the latest last: the page and how
@@ -255,6 +258,7 @@ impl OpenDocument {
             twin: None,
             history: Vec::new(),
             has_outline,
+            facing: RefCell::default(),
             links: RefCell::default(),
             back: Vec::new(),
             password: password.map(str::to_owned),
@@ -276,6 +280,26 @@ impl OpenDocument {
     /// Number of pages shown.
     pub(super) fn n_pages(&self) -> i32 {
         self.pages.len()
+    }
+
+    /// In two-page view, the page next to the current one, and whether it
+    /// is on the left: pages go in pairs, the first and second, the third
+    /// and fourth, and so on. A last odd page is alone.
+    pub(super) fn facing(&self) -> Option<(PageRef, poppler::Page, bool)> {
+        let position = self.position();
+        let left = position % 2 == 1;
+        let page = self.pages.get(position ^ 1)?;
+        let mut cache = self.facing.borrow_mut();
+        if cache.as_ref().is_none_or(|(p, _)| *p != page) {
+            *cache = Some((page, self.poppler_page(page)?));
+        }
+        cache.as_ref().map(|(p, page)| (*p, page.clone(), left))
+    }
+
+    /// The size of `page` (a poppler page of `page_ref`) as shown, rotated.
+    pub(super) fn display_size_of(&self, page_ref: PageRef, page: &poppler::Page) -> (f64, f64) {
+        let (w, h) = page.size();
+        self.rotation_of(page_ref).size(w, h)
     }
 
     /// Position of the current page among the pages shown.
@@ -364,6 +388,8 @@ impl OpenDocument {
         };
         self.current = page;
         self.page = poppler_page;
+        // Read again: pages may have changed (recognized text, say).
+        self.facing.replace(None);
         true
     }
 

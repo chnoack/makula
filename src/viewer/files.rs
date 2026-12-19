@@ -506,7 +506,7 @@ impl Viewer {
         self.0.sidebar.set_highlights(&[]);
         self.0.sidebar.set_markups(&[]);
         self.0.markup_popover.popdown();
-        self.0.rendered.replace(None);
+        self.0.rendered.borrow_mut().clear();
         self.0.render_jobs.borrow_mut().reset();
         self.update_view();
     }

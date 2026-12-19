@@ -61,6 +61,40 @@ pub struct PageLayout {
     /// How far the content can scroll; 0 when the page fits on that axis.
     pub max_pan_x: f64,
     pub max_pan_y: f64,
+    /// Where the page sits within what is shown, in points: (0, 0) for a
+    /// page alone, further right or down in a spread of two.
+    pub offset: (f64, f64),
+}
+
+/// Points between the two pages of a spread.
+pub const SPREAD_GAP: f64 = 8.0;
+
+/// Place two pages side by side, `left` and `right` sizes in points, as
+/// one spread scaled and scrolled as a whole; each is centred vertically.
+/// Returns their layouts.
+pub fn place_spread(
+    canvas_w: f64,
+    canvas_h: f64,
+    left: (f64, f64),
+    right: (f64, f64),
+    zoom: Zoom,
+    pan: (f64, f64),
+) -> (PageLayout, PageLayout) {
+    let width = left.0 + SPREAD_GAP + right.0;
+    let height = left.1.max(right.1);
+    let spread = PageLayout::place(canvas_w, canvas_h, width, height, zoom, pan);
+    let page = |(w, h): (f64, f64), dx: f64| {
+        let offset = (dx, (height - h) / 2.0);
+        PageLayout {
+            x: spread.x + offset.0 * spread.scale,
+            y: spread.y + offset.1 * spread.scale,
+            page_w: w,
+            page_h: h,
+            offset,
+            ..spread
+        }
+    };
+    (page(left, 0.0), page(right, left.0 + SPREAD_GAP))
 }
 
 /// Position on one axis: page origin, clamped pan, maximum pan.
@@ -118,6 +152,7 @@ impl PageLayout {
             pan_y,
             max_pan_x,
             max_pan_y,
+            offset: (0.0, 0.0),
         }
     }
 
@@ -147,9 +182,18 @@ impl PageLayout {
     /// The pan that keeps the page point under widget position `(wx, wy)`
     /// in place after changing the scale to `new_scale`.
     pub fn pan_for_zoom(self, wx: f64, wy: f64, new_scale: f64) -> (f64, f64) {
-        let px = (wx - self.x) / self.scale;
-        let py = (wy - self.y) / self.scale;
+        let px = (wx - self.x) / self.scale + self.offset.0;
+        let py = (wy - self.y) / self.scale + self.offset.1;
         (px * new_scale - wx, py * new_scale - wy)
+    }
+
+    /// The pan that brings page point `(px, py)` (rotated, as shown) to
+    /// widget position `(wx, wy)`.
+    pub fn pan_to(self, (px, py): (f64, f64), (wx, wy): (f64, f64)) -> (f64, f64) {
+        (
+            (px + self.offset.0) * self.scale - wx,
+            (py + self.offset.1) * self.scale - wy,
+        )
     }
 
     /// The visible part of the page in page-logical pixels
@@ -256,6 +300,32 @@ mod tests {
         let (x0, y0, x1, y1) = l.visible(800.0, 600.0);
         assert_eq!((x1 - x0, y1 - y0), (800.0, 600.0));
         assert_eq!(x0, 500.0);
+    }
+
+    #[test]
+    fn spreads_are_placed_side_by_side() {
+        // Two A4 pages fitted into 1000 × 600: the spread's height fits.
+        let a4 = (595.0, 842.0);
+        let (left, right) = place_spread(1000.0, 600.0, a4, a4, Zoom::Fit, (0.0, 0.0));
+        let scale = 600.0 / 842.0;
+        assert!((left.scale - scale).abs() < 1e-9);
+        assert_eq!(left.scale, right.scale);
+        assert!((right.x - (left.x + (595.0 + SPREAD_GAP) * scale)).abs() < 1e-9);
+        assert_eq!(left.y, right.y);
+        // Centred as a whole.
+        let spread_w = (2.0 * 595.0 + SPREAD_GAP) * scale;
+        assert!((left.x - ((1000.0 - spread_w) / 2.0).round()).abs() < 1e-9);
+        // A smaller page is centred vertically next to a larger one.
+        let (_, small) = place_spread(1000.0, 600.0, a4, (595.0, 421.0), Zoom::Fit, (0.0, 0.0));
+        assert_eq!(small.offset, (595.0 + SPREAD_GAP, 210.5));
+        // Zooming keeps the point under the pointer on the right page.
+        let (_, right) = place_spread(1000.0, 600.0, a4, a4, Zoom::Scale(2.0), (300.0, 100.0));
+        let (wx, wy) = (500.0, 300.0);
+        let point = right.to_page(wx, wy);
+        let pan = right.pan_for_zoom(wx, wy, 3.0);
+        let (_, zoomed) = place_spread(1000.0, 600.0, a4, a4, Zoom::Scale(3.0), pan);
+        let after = zoomed.to_page(wx, wy);
+        assert!((after.0 - point.0).abs() < 0.5 && (after.1 - point.1).abs() < 0.5);
     }
 
     #[test]

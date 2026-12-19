@@ -280,10 +280,11 @@ impl Viewer {
             {
                 let (w, h) = doc.page.size();
                 let (rx, ry) = doc.rotation().apply(cx, cy, w, h);
-                state.pan = (
-                    rx * layout.scale - self.0.canvas.width() as f64 / 2.0,
-                    ry * layout.scale - self.0.canvas.height() as f64 / 2.0,
+                let middle = (
+                    self.0.canvas.width() as f64 / 2.0,
+                    self.0.canvas.height() as f64 / 2.0,
                 );
+                state.pan = layout.pan_to((rx, ry), middle);
             }
         }
         self.update_view();

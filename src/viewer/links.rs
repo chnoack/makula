@@ -134,7 +134,12 @@ impl Viewer {
             let doc = state.doc.as_ref()?;
             let (w, h) = doc.page.size();
             let (_, y) = doc.rotation().apply(0.0, top, w, h);
-            Some(((y - ABOVE_DESTINATION) * layout.scale).max(0.0))
+            Some(
+                layout
+                    .pan_to((0.0, y - ABOVE_DESTINATION), (0.0, 0.0))
+                    .1
+                    .max(0.0),
+            )
         });
         // Back is possible now, even on the same page.
         self.refresh();

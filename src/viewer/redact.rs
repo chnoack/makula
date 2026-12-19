@@ -116,10 +116,10 @@ impl Viewer {
         let state = self.0.state.borrow();
         let doc = state.doc.as_ref()?;
         let rendered = self.0.rendered.borrow();
-        let rendered: &Rendered = rendered.as_ref()?;
-        if rendered.index != doc.current || rendered.rotation != doc.rotation() {
-            return None;
-        }
+        let rendered: &Rendered = rendered
+            .iter()
+            .rev()
+            .find(|r| r.index == doc.current && r.rotation == doc.rotation())?;
         // Page point → pixel of the rendered bitmap.
         let (w, h) = doc.page.size();
         let [x1, y1, x2, y2] = redaction.rect;

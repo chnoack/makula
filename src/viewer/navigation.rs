@@ -26,6 +26,59 @@ impl Viewer {
         self.0.state.borrow().doc.as_ref().map(|d| d.position())
     }
 
+    /// In two-page view, make the page at canvas point `(x, y)` the
+    /// current one, if it is the facing page: what is done there then
+    /// applies to it. The view stays as it is.
+    pub(super) fn focus_page_at(&self, x: f64, y: f64) {
+        let Some((_, Some(facing))) = self.layouts() else {
+            return;
+        };
+        if !facing.layout.contains(x, y) {
+            return;
+        }
+        {
+            let mut state = self.0.state.borrow_mut();
+            let Some(doc) = state.doc.as_mut() else {
+                return;
+            };
+            if !doc.show(facing.page_ref) {
+                return;
+            }
+            state.selection = crate::selection::Selection::None;
+        }
+        self.update_view();
+    }
+
+    /// Show two pages side by side, or one again, from the top.
+    pub(super) fn toggle_two_pages(&self) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            state.two_pages = !state.two_pages;
+            state.pan = (0.0, 0.0);
+        }
+        self.update_view();
+    }
+
+    /// Turn to the next or previous page, or pair of pages in two-page
+    /// view, scrolled vertically to `pan_y`.
+    pub(super) fn turn(&self, forward: bool, pan_y: f64) {
+        let two_pages = self.0.state.borrow().two_pages;
+        let step = if two_pages { 2 } else { 1 };
+        self.go_to(
+            |current, n| {
+                let first = super::first_shown(current, two_pages);
+                let target = if forward { first + step } else { first - step };
+                // Not past either end: stay.
+                if (0..n).contains(&target) {
+                    target
+                } else {
+                    current
+                }
+            },
+            pan_y,
+        );
+    }
+
     /// Turn to the page `target(current, n_pages)`, scrolled vertically to
     /// `pan_y` (0 = top, `PAN_END` = bottom).
     pub(super) fn go_to(&self, target: impl FnOnce(i32, i32) -> i32, pan_y: f64) {
@@ -74,10 +127,10 @@ impl Viewer {
             return;
         }
         if dy > 0.0 {
-            self.go_to(|current, _| current + 1, 0.0);
+            self.turn(true, 0.0);
         } else {
             let pan_y = if layout.max_pan_y > 0.0 { PAN_END } else { 0.0 };
-            self.go_to(|current, _| current - 1, pan_y);
+            self.turn(false, pan_y);
         }
     }
 
@@ -88,9 +141,9 @@ impl Viewer {
         if layout.max_pan_x > 0.0 {
             self.pan_by(dx, 0.0);
         } else if dx > 0.0 {
-            self.go_to(|current, _| current + 1, 0.0);
+            self.turn(true, 0.0);
         } else {
-            self.go_to(|current, _| current - 1, 0.0);
+            self.turn(false, 0.0);
         }
     }
 
@@ -440,10 +493,10 @@ impl Viewer {
             }
         };
         match turn {
-            1 => self.go_to(|current, _| current + 1, 0.0),
+            1 => self.turn(true, 0.0),
             -1 => {
                 let pan_y = if layout.max_pan_y > 0.0 { PAN_END } else { 0.0 };
-                self.go_to(|current, _| current - 1, pan_y)
+                self.turn(false, pan_y)
             }
             _ => {}
         }
