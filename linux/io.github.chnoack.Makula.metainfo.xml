@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.makula.Makula</id>
+  <id>io.github.chnoack.Makula</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
 
@@ -30,13 +30,18 @@
     </ul>
   </description>
 
-  <launchable type="desktop-id">io.github.makula.Makula.desktop</launchable>
+  <launchable type="desktop-id">io.github.chnoack.Makula.desktop</launchable>
 
   <url type="homepage">https://github.com/chnoack/makula</url>
   <url type="bugtracker">https://github.com/chnoack/makula/issues</url>
   <url type="vcs-browser">https://github.com/chnoack/makula</url>
 
   <content_rating type="oars-1.1"/>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#99c1f1</color>
+    <color type="primary" scheme_preference="dark">#1a5fb4</color>
+  </branding>
 
   <supports>
     <control>keyboard</control>
@@ -51,7 +56,19 @@
   </provides>
 
   <releases>
-    <release version="0.7.0" date="2026-12-19"/>
+    <release version="0.7.0" date="2026-12-19">
+      <description>
+        <ul>
+          <li>Text recognition (OCR) for scans with Tesseract, in the languages chosen</li>
+          <li>Images open as documents and can be inserted as pages</li>
+          <li>Saving pages as PNG or JPEG XL images</li>
+          <li>Inserting pages asks where they go</li>
+          <li>Marks can be edited by clicking them until saved</li>
+          <li>One help dialog for the app, the document and all shortcuts</li>
+          <li>Runs with older GTK, libadwaita and Poppler releases</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-17"/>
   </releases>
 </component>

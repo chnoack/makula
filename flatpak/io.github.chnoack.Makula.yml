@@ -1,6 +1,6 @@
 # Flatpak manifest for Makula. Build and install it locally with
 #
-#     flatpak-builder --user --install --force-clean build-dir flatpak/io.github.makula.Makula.yml
+#     flatpak-builder --user --install --force-clean build-dir flatpak/io.github.chnoack.Makula.yml
 #
 # from the repository's top folder. The GNOME runtime brings GTK,
 # libadwaita, libjxl and the JPEG XL and HEIC image loaders; Poppler and
@@ -8,7 +8,7 @@
 # flatpak/cargo-sources.json lists the Rust crates: regenerate it with
 # flatpak/cargo-sources.py whenever Cargo.lock changes.
 
-id: io.github.makula.Makula
+id: io.github.chnoack.Makula
 runtime: org.gnome.Platform
 runtime-version: '51'
 sdk: org.gnome.Sdk
@@ -124,9 +124,9 @@ modules:
     build-commands:
       - cargo build --release --locked
       - install -Dm755 -t /app/bin target/release/makula
-      - install -Dm644 -t /app/share/applications linux/io.github.makula.Makula.desktop
-      - install -Dm644 -t /app/share/metainfo linux/io.github.makula.Makula.metainfo.xml
-      - install -Dm644 -t /app/share/icons/hicolor/scalable/apps icons/io.github.makula.Makula.svg
+      - install -Dm644 -t /app/share/applications linux/io.github.chnoack.Makula.desktop
+      - install -Dm644 -t /app/share/metainfo linux/io.github.chnoack.Makula.metainfo.xml
+      - install -Dm644 -t /app/share/icons/hicolor/scalable/apps icons/io.github.chnoack.Makula.svg
     sources:
       # The working copy, for local builds. For Flathub, a release instead:
       #   - type: git

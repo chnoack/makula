@@ -7,7 +7,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>Makula</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.makula.Makula</string>
+	<string>io.github.chnoack.Makula</string>
 	<key>CFBundleVersion</key>
 	<string>__VERSION__</string>
 	<key>CFBundleShortVersionString</key>

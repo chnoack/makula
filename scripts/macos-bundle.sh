@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build Makula and package it as a macOS .app bundle, with the app icon
-# rendered from icons/io.github.makula.Makula.svg.
+# rendered from icons/io.github.chnoack.Makula.svg.
 #
 # Requires Xcode Command Line Tools (iconutil, sips, codesign) and
 # librsvg's rsvg-convert (installed by `brew install librsvg`, and already
@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 app_name="Makula"
-icon_svg="icons/io.github.makula.Makula.svg"
+icon_svg="icons/io.github.chnoack.Makula.svg"
 build_dir="target/release"
 app_dir="$build_dir/macos/$app_name.app"
 contents="$app_dir/Contents"

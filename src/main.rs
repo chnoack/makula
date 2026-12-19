@@ -33,7 +33,7 @@ mod worker;
 use adw::prelude::*;
 use gtk::gio;
 
-pub const APP_ID: &str = "io.github.makula.Makula";
+pub const APP_ID: &str = "io.github.chnoack.Makula";
 pub const APP_NAME: &str = "Makula";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");

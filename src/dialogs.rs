@@ -14,7 +14,7 @@ use crate::commands::{COMMANDS, Group};
 /// The app icon, embedded at compile time so it always renders regardless
 /// of whether the system's GTK icon theme knows about `APP_ID` (on macOS,
 /// nothing registers it there even inside an app bundle).
-const ICON_SVG: &[u8] = include_bytes!("../icons/io.github.makula.Makula.svg");
+const ICON_SVG: &[u8] = include_bytes!("../icons/io.github.chnoack.Makula.svg");
 
 fn app_icon() -> gtk::Image {
     match gdk::Texture::from_bytes(&gtk::glib::Bytes::from_static(ICON_SVG)) {

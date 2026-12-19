@@ -1,6 +1,6 @@
 # Makula
 
-<img src="icons/io.github.makula.Makula.svg" width="128" height="128" alt="Makula icon" align="right">
+<img src="icons/io.github.chnoack.Makula.svg" width="128" height="128" alt="Makula icon" align="right">
 
 A clean, native PDF previewer written in Rust. Makula runs natively on Linux
 with Wayland (and tested with [niri](https://github.com/YaLTeR/niri)), and
@@ -242,14 +242,14 @@ against newer libraries.
 
 ### Flatpak
 
-`flatpak/io.github.makula.Makula.yml` builds Makula as a Flatpak on the
+`flatpak/io.github.chnoack.Makula.yml` builds Makula as a Flatpak on the
 GNOME 51 runtime, with Poppler and Tesseract (and its German and English
 models) built in, so it runs the same on any distribution:
 
 ```sh
 flatpak install flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
-flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak/io.github.makula.Makula.yml
-flatpak run io.github.makula.Makula
+flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak/io.github.chnoack.Makula.yml
+flatpak run io.github.chnoack.Makula
 ```
 
 Flatpak builds without network access, so `flatpak/cargo-sources.json` lists
@@ -284,8 +284,8 @@ On Linux, also register the desktop entry and icon so it shows up in
 application launchers:
 
 ```sh
-install -Dm644 linux/io.github.makula.Makula.desktop ~/.local/share/applications/io.github.makula.Makula.desktop
-install -Dm644 icons/io.github.makula.Makula.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.makula.Makula.svg
+install -Dm644 linux/io.github.chnoack.Makula.desktop ~/.local/share/applications/io.github.chnoack.Makula.desktop
+install -Dm644 icons/io.github.chnoack.Makula.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.chnoack.Makula.svg
 ```
 
 To uninstall:
@@ -293,8 +293,8 @@ To uninstall:
 ```sh
 cargo uninstall makula
 # Linux, if the desktop entry and icon were installed:
-rm ~/.local/share/applications/io.github.makula.Makula.desktop
-rm ~/.local/share/icons/hicolor/scalable/apps/io.github.makula.Makula.svg
+rm ~/.local/share/applications/io.github.chnoack.Makula.desktop
+rm ~/.local/share/icons/hicolor/scalable/apps/io.github.chnoack.Makula.svg
 ```
 
 ### macOS app bundle
@@ -304,7 +304,7 @@ rm ~/.local/share/icons/hicolor/scalable/apps/io.github.makula.Makula.svg
 open target/release/macos/Makula.app
 ```
 
-Builds a release binary, renders `icons/io.github.makula.Makula.svg` into an
+Builds a release binary, renders `icons/io.github.chnoack.Makula.svg` into an
 `.icns`, and assembles an ad-hoc signed `Makula.app` with `macos/Info.plist`.
 Requires Xcode Command Line Tools and `librsvg` (`brew install librsvg`,
 already pulled in by `gtk4`).
@@ -362,14 +362,14 @@ src/
 ├── dialogs.rs    help and about dialogs
 └── style.rs      stylesheet
 icons/
-└── io.github.makula.Makula.svg       app icon, shared by the Linux and macOS packaging
+└── io.github.chnoack.Makula.svg       app icon, shared by the Linux and macOS packaging
 linux/
-├── io.github.makula.Makula.desktop       desktop entry
-└── io.github.makula.Makula.metainfo.xml  AppStream metadata, for software centers
+├── io.github.chnoack.Makula.desktop       desktop entry
+└── io.github.chnoack.Makula.metainfo.xml  AppStream metadata, for software centers
 flatpak/
-├── io.github.makula.Makula.yml   Flatpak manifest
-├── cargo-sources.json            the Rust crates, for the offline Flatpak build
-└── cargo-sources.py              writes cargo-sources.json from Cargo.lock
+├── io.github.chnoack.Makula.yml   Flatpak manifest
+├── cargo-sources.json             the Rust crates, for the offline Flatpak build
+└── cargo-sources.py               writes cargo-sources.json from Cargo.lock
 macos/
 └── Info.plist                        app bundle metadata, used by scripts/macos-bundle.sh
 scripts/
