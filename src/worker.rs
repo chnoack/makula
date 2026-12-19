@@ -99,6 +99,12 @@ enum Job {
         query: String,
         reply: mpsc::Sender<Vec<Match>>,
     },
+    /// Give a form field on page `index` of the own file a value.
+    Field {
+        index: i32,
+        id: i32,
+        value: crate::forms::Value,
+    },
 }
 
 /// Handle to a worker thread for one document and its imported files. Cheap to clone; the thread
@@ -137,6 +143,11 @@ impl Worker {
                             let document =
                                 poppler::Document::from_bytes(&bytes, password.as_deref()).ok();
                             files.push(document);
+                        }
+                        Job::Field { index, id, value } => {
+                            if let Some(p) = page(&files, PageRef::own(index)) {
+                                crate::forms::set(&p, id, &value);
+                            }
                         }
                         Job::Twin { bytes, pages } => {
                             twin = bytes.and_then(|bytes| {
@@ -182,6 +193,12 @@ impl Worker {
     /// to search them in their files again.
     pub fn twin(&self, bytes: Option<Arc<[u8]>>, pages: Vec<(PageRef, i32)>) {
         let _ = self.jobs.send(Job::Twin { bytes, pages });
+    }
+
+    /// Give field `id` on page `index` of the own file `value`; what is
+    /// rendered afterwards shows it.
+    pub fn fill_field(&self, index: i32, id: i32, value: crate::forms::Value) {
+        let _ = self.jobs.send(Job::Field { index, id, value });
     }
 
     /// Render `request` in the background; `None` once ready if the page or

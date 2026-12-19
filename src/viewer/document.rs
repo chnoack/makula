@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::forms;
 use crate::highlight::Highlight;
 use crate::links::{self, Link};
 use crate::markup::Markup;
@@ -52,6 +53,11 @@ pub(super) struct OpenDocument {
     /// The last entry for a page counts: recognizing it again (replacing
     /// its text) adds one.
     ocr: Vec<(PageRef, ocr::Recognized)>,
+    /// Form fields filled in, in order: `(page of the own file, field id,
+    /// value)`; the last for a field counts.
+    fields: Vec<(i32, i32, forms::Value)>,
+    /// What the fields filled in held before.
+    field_originals: HashMap<(i32, i32), forms::Value>,
     /// That text as it will be saved, on blank pages of its own, with the
     /// index of each page's: what is selected and searched on those pages
     /// until then.
@@ -90,6 +96,8 @@ enum Change {
     Markup,
     /// The last this many of `ocr` added: one recognition.
     Ocr(usize),
+    /// The last of `fields` filled in.
+    Field,
 }
 
 /// A file pages were inserted from.
@@ -255,6 +263,8 @@ impl OpenDocument {
             highlights: Vec::new(),
             markups: Vec::new(),
             ocr: Vec::new(),
+            fields: Vec::new(),
+            field_originals: HashMap::new(),
             twin: None,
             history: Vec::new(),
             has_outline,
@@ -491,6 +501,43 @@ impl OpenDocument {
         self.markups.len() - 1
     }
 
+    /// Give field `id` on page `index` of the own file `value`: in the
+    /// document and its workers at once, in the file when saving.
+    pub(super) fn fill_field(&mut self, index: i32, id: i32, value: forms::Value) {
+        if !self.field_originals.contains_key(&(index, id)) {
+            let Some(original) = self.own_page(index).and_then(|p| forms::value(&p, id)) else {
+                return;
+            };
+            self.field_originals.insert((index, id), original);
+        }
+        self.apply_field(index, id, &value);
+        self.fields.push((index, id, value));
+        self.history.push(Change::Field);
+    }
+
+    /// The value field `id` on page `index` has now.
+    fn field_value(&self, index: i32, id: i32) -> Option<&forms::Value> {
+        self.fields
+            .iter()
+            .rev()
+            .find(|(i, f, _)| (*i, *f) == (index, id))
+            .map(|(_, _, value)| value)
+            .or_else(|| self.field_originals.get(&(index, id)))
+    }
+
+    fn apply_field(&self, index: i32, id: i32, value: &forms::Value) {
+        if let Some(page) = self.own_page(index) {
+            forms::set(&page, id, value);
+        }
+        self.view.fill_field(index, id, value.clone());
+        self.background.fill_field(index, id, value.clone());
+    }
+
+    /// Page `index` of the document's own file: where its form fields are.
+    pub(super) fn own_page(&self, index: i32) -> Option<poppler::Page> {
+        poppler_page(&self.document, index)
+    }
+
     /// Lay the text recognized on pages over them when saving: one change
     /// to undo. Pages where nothing was found are left out.
     pub(super) fn recognized(&mut self, pages: Vec<(PageRef, ocr::Recognized)>) {
@@ -607,6 +654,12 @@ impl OpenDocument {
                 let first = self.ocr.len().saturating_sub(count);
                 self.ocr.drain(first..).next().map(|(page, _)| page)
             }
+            Some(Change::Field) => self.fields.pop().map(|(index, id, _)| {
+                if let Some(value) = self.field_value(index, id).cloned() {
+                    self.apply_field(index, id, &value);
+                }
+                PageRef::own(index)
+            }),
             None => None,
         };
         let Some(page) = page else {
@@ -653,6 +706,15 @@ impl OpenDocument {
                 markups.push((page, on_page));
             }
         }
+        let mut fields: Vec<(i32, i32, forms::Value)> = self
+            .field_originals
+            .iter()
+            .filter_map(|(&(index, id), original)| {
+                let value = self.field_value(index, id)?;
+                (value != original).then(|| (index, id, value.clone()))
+            })
+            .collect();
+        fields.sort_by_key(|&(index, id, _)| (index, id));
         Edits {
             rotations,
             deleted: self.pages.deleted(self.document.n_pages()),
@@ -667,6 +729,8 @@ impl OpenDocument {
                 .iter()
                 .filter_map(|&page| self.ocr.iter().rev().find(|(p, _)| *p == page).cloned())
                 .collect(),
+            // The last value of each field, unless it is what it was.
+            fields,
         }
     }
 
@@ -1416,6 +1480,58 @@ pub(super) mod insert_tests {
         assert_eq!(markup_gstates, 2, "one graphics state per marked-up page");
 
         let _ = std::fs::remove_file(own);
+    }
+
+    #[test]
+    fn form_fields_are_filled_undone_and_saved() {
+        use crate::forms::{self, Value};
+
+        let own = std::env::temp_dir().join(format!("makula-doc-{}-form.pdf", std::process::id()));
+        std::fs::write(&own, forms::tests::pdf()).unwrap();
+        let original = std::fs::read(&own).unwrap();
+        let mut doc = OpenDocument::load(&gio::File::for_path(&own), None)
+            .ok()
+            .unwrap();
+        let ids: Vec<i32> = forms::fields(&doc.own_page(0).unwrap())
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        let value = |doc: &OpenDocument, id| forms::value(&doc.own_page(0).unwrap(), id);
+
+        doc.fill_field(0, ids[0], Value::Text("first".into()));
+        doc.fill_field(0, ids[0], Value::Text("second".into()));
+        doc.fill_field(0, ids[1], Value::On(true));
+        assert!(doc.is_edited());
+        assert_eq!(value(&doc, ids[0]), Some(Value::Text("second".into())));
+        // The last value of each field is saved.
+        assert_eq!(
+            doc.edits().fields,
+            [
+                (0, ids[0], Value::Text("second".into())),
+                (0, ids[1], Value::On(true)),
+            ]
+        );
+
+        // Undone in turn, back to what they were: then nothing is edited.
+        assert!(doc.undo());
+        assert_eq!(value(&doc, ids[1]), Some(Value::On(false)));
+        assert!(doc.undo());
+        assert_eq!(value(&doc, ids[0]), Some(Value::Text("first".into())));
+        assert!(doc.undo());
+        assert_eq!(value(&doc, ids[0]), Some(Value::Text(String::new())));
+        assert!(!doc.is_edited());
+
+        // Filled in again and saved: appended to the file.
+        doc.fill_field(0, ids[0], Value::Text("Ada".into()));
+        save::save(&own, &doc.edits(), None, Signatures::Keep).unwrap();
+        let saved_bytes = std::fs::read(&own).unwrap();
+        assert!(saved_bytes.starts_with(&original), "incremental update");
+        let saved = OpenDocument::load(&gio::File::for_path(&own), None)
+            .ok()
+            .unwrap();
+        assert_eq!(value(&saved, ids[0]), Some(Value::Text("Ada".into())));
+        assert!(!saved.is_edited());
+        std::fs::remove_file(&own).ok();
     }
 
     #[test]

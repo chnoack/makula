@@ -25,6 +25,7 @@ use lopdf::{
     Object, ObjectId,
 };
 
+use crate::forms;
 use crate::highlight::{self, Highlight};
 use crate::markup::{self, Markup};
 use crate::ocr;
@@ -59,6 +60,9 @@ pub struct Edits {
     /// appended like highlights, without the words under redactions. Where
     /// it replaces their text, that goes first (rewriting the file).
     pub ocr: Vec<(PageRef, ocr::Recognized)>,
+    /// Form fields filled in, `(page of the own file, field id, value)`:
+    /// written into the file first, by poppler.
+    pub fields: Vec<(i32, i32, forms::Value)>,
 }
 
 /// What to do when writing would invalidate digital signatures of the
@@ -131,13 +135,18 @@ impl std::fmt::Debug for Import {
 impl Edits {
     /// Whether there is nothing to save: no need to touch the file at all.
     pub fn is_empty(&self) -> bool {
-        self.deleted.is_empty()
+        self.fields.is_empty() && !self.changes_pages()
+    }
+
+    /// Whether anything besides form fields changes.
+    fn changes_pages(&self) -> bool {
+        !(self.deleted.is_empty()
             && self.order.is_none()
             && self.redactions.is_empty()
             && self.highlights.is_empty()
             && self.markups.is_empty()
             && self.ocr.is_empty()
-            && self.rotations.iter().all(|(_, d)| d % 360 == 0)
+            && self.rotations.iter().all(|(_, d)| d % 360 == 0))
     }
 
     /// Whether pages of other files are inserted.
@@ -203,12 +212,14 @@ pub fn save(
 ) -> Result<Saved, SaveError> {
     let (path, permissions) = writable_target(path)?;
     let permissions = permissions.ok_or("The file no longer exists")?;
-    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let bytes = read_filled(&path, password, edits)?;
     let previous = load(&bytes, password)?;
     if edits.rewrites() && signatures == Signatures::Keep && is_signed(&previous) {
         return Err(SaveError::Signed);
     }
-    let (bytes, saved) = if !edits.rewrites() {
+    let (bytes, saved) = if !edits.changes_pages() {
+        (bytes, Saved::default())
+    } else if !edits.rewrites() {
         // The appended changes are encrypted like the rest of the file.
         (incremental(bytes, previous, edits)?, Saved::default())
     } else if previous.was_encrypted() {
@@ -245,7 +256,7 @@ pub fn save_as(
         return Err("The password must not be empty".into());
     }
     let (target, permissions) = writable_target(target)?;
-    let bytes = fs::read(source).map_err(|e| e.to_string())?;
+    let bytes = read_filled(source, password, edits)?;
     let document = load(&bytes, password)?;
 
     let appends = encrypt.is_none() && !document.was_encrypted() && !edits.rewrites();
@@ -254,7 +265,7 @@ pub fn save_as(
     }
     let (bytes, saved) = if appends {
         // Plain to plain: keep the original bytes, as Save does.
-        if edits.is_empty() {
+        if !edits.changes_pages() {
             (bytes, Saved::default())
         } else {
             (incremental(bytes, document, edits)?, Saved::default())
@@ -270,8 +281,8 @@ pub fn save_as(
 /// to render: unencrypted where it is rewritten, else needing `password`
 /// as before. Nothing is written.
 pub fn edited(source: &Path, password: Option<&str>, edits: &Edits) -> Result<Vec<u8>, String> {
-    let bytes = fs::read(source).map_err(|e| e.to_string())?;
-    if edits.is_empty() {
+    let bytes = read_filled(source, password, edits)?;
+    if !edits.changes_pages() {
         return Ok(bytes);
     }
     let document = load(&bytes, password)?;
@@ -280,6 +291,12 @@ pub fn edited(source: &Path, password: Option<&str>, edits: &Edits) -> Result<Ve
     } else {
         incremental(bytes, document, edits)
     }
+}
+
+/// The file at `path`, with the form fields of `edits` filled in.
+fn read_filled(path: &Path, password: Option<&str>, edits: &Edits) -> Result<Vec<u8>, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    forms::fill(bytes, password, &edits.fields)
 }
 
 /// Resolve symlinks of an existing `path` and refuse read-only files.

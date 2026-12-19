@@ -27,6 +27,7 @@ mod document;
 mod draw;
 mod files;
 mod find;
+mod forms;
 mod highlight;
 mod links;
 mod markup;
@@ -110,6 +111,13 @@ struct Inner {
     toasts: adw::ToastOverlay,
     footer: Footer,
     split: adw::OverlaySplitView,
+    /// The form fields of the page shown, read once per page.
+    fields: RefCell<Option<(PageRef, Vec<crate::forms::Field>)>>,
+    /// The editor of a text or choice field.
+    field_popover: gtk::Popover,
+    /// The field being edited, and how to read what was entered: taken
+    /// when the editor closes, or by Esc to discard it.
+    field_editing: RefCell<Option<FieldEditing>>,
     toolbar: adw::ToolbarView,
     /// The view to come back to, while presenting.
     presenting: RefCell<Option<present::Before>>,
@@ -243,10 +251,16 @@ impl Viewer {
 
         // Popovers attached with `set_parent` must be detached before the
         // canvas is freed, or GTK warns when the window closes.
+        let field_popover = gtk::Popover::builder()
+            .position(gtk::PositionType::Bottom)
+            .autohide(true)
+            .build();
+        field_popover.set_parent(&canvas);
         canvas.connect_destroy({
             let popovers = [
                 context_menu.clone().upcast::<gtk::Widget>(),
                 markup_popover.clone().upcast(),
+                field_popover.clone().upcast(),
             ];
             move |_| popovers.iter().for_each(|p| p.unparent())
         });
@@ -271,6 +285,9 @@ impl Viewer {
             toasts,
             footer,
             split,
+            fields: RefCell::default(),
+            field_popover,
+            field_editing: RefCell::default(),
             toolbar: toolbar.clone(),
             presenting: RefCell::default(),
             pointer_moves: Cell::default(),
@@ -341,6 +358,7 @@ impl Viewer {
         viewer.setup_keyboard();
         viewer.setup_canvas();
         viewer.setup_markup_popover();
+        viewer.setup_field_editor();
         viewer.setup_drop();
         viewer.refresh();
 
@@ -419,6 +437,7 @@ impl Viewer {
                 || viewer.0.window.visible_dialog().is_some()
                 || viewer.0.context_menu.is_visible()
                 || viewer.markup_popover_visible()
+                || viewer.field_editor_open()
             {
                 return glib::Propagation::Proceed;
             }
@@ -815,6 +834,14 @@ impl Viewer {
         ))
     }
 }
+
+/// A field being edited: its page, its id, and what its editor holds, or
+/// what is wrong with it.
+type FieldEditing = (
+    PageRef,
+    i32,
+    std::rc::Rc<dyn Fn() -> Result<crate::forms::Value, String>>,
+);
 
 /// The first page shown with the page at `position`: itself, or in
 /// two-page view the first of its pair.

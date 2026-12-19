@@ -117,6 +117,7 @@ impl Viewer {
                         if edit
                             && let Some((x, y)) = gesture.start_point()
                             && !viewer.edit_markup_at(x, y)
+                            && !viewer.fill_field_at(x, y)
                         {
                             // Presenting, a click elsewhere turns the page.
                             if !viewer.follow_link_at(x, y) && viewer.is_presenting() {
@@ -194,10 +195,17 @@ impl Viewer {
                 });
                 let drawing = viewer.0.state.borrow().tool.draws();
                 let over_markup = !drawing && over_page && viewer.markup_under(x, y).is_some();
-                let link = (!drawing && !over_markup)
+                let field = (!drawing && !over_markup)
+                    .then(|| viewer.field_under(x, y))
+                    .flatten()
+                    .map(|(_, field)| Self::field_hint(&field));
+                let link = (!drawing && !over_markup && field.is_none())
                     .then(|| viewer.link_under(x, y))
                     .flatten();
-                let tooltip = link.as_ref().map(|link| viewer.describe_link(link));
+                let tooltip = match &field {
+                    Some((_, label)) => label.clone(),
+                    None => link.as_ref().map(|link| viewer.describe_link(link)),
+                };
                 if viewer.0.canvas.tooltip_text().map(|t| t.to_string()) != tooltip {
                     viewer.0.canvas.set_tooltip_text(tooltip.as_deref());
                 }
@@ -206,6 +214,7 @@ impl Viewer {
                     .canvas
                     .set_cursor_from_name(Some(match (over_page, drawing) {
                         _ if viewer.is_presenting() && link.is_none() => "default",
+                        _ if field.is_some() => field.as_ref().map_or("default", |f| f.0),
                         (true, true) => "crosshair",
                         _ if over_markup || link.is_some() => "pointer",
                         (true, false) => "text",

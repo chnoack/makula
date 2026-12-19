@@ -399,6 +399,12 @@ impl Viewer {
     pub(super) fn undo(&self) {
         if self.edit_pages(|doc| doc.undo().then_some(())).is_some() {
             self.0.markup_popover.popdown();
+            // A field filled in there may be as it was again.
+            if let Some(page) = self.0.state.borrow().doc.as_ref().map(|d| d.current) {
+                self.0.fields.replace(None);
+                self.0.rendered.borrow_mut().retain(|r| r.index != page);
+                self.0.sidebar.redraw(page);
+            }
             self.sync_redactions();
             self.sync_highlights();
             self.sync_markups();

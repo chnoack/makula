@@ -73,6 +73,14 @@ Built with GTK 4, libadwaita and Poppler.
   next to the thumbnails, as a tree of chapters and sections. A click on an
   entry turns to it (and back again afterwards), and the entry of the page
   shown stays highlighted
+- **Filling in forms**: a click ticks a checkbox or chooses a radio
+  button; text fields and lists open an editor over the field (Enter or a
+  click elsewhere keeps it, Esc does not). Where a form asks for a
+  number, a date, a zip code or phone number, or a number in a range, the
+  editor says so and keeps only what fits; the form's scripts are read for
+  that, never run. Fields show their new values at once, `u` undoes them, and saving writes them into the file as an update
+  appended to it, so signatures stay valid. Fields of pages inserted from
+  other files are not filled in
 - **Attachments**: files embedded in a PDF (an e-invoice's XML, say) are
   listed in the sidebar with their size and description, and each can be
   saved to a file. A toast says when a document has any. Makula never
@@ -134,6 +142,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | Double / triple click    | Select a word / a line                                   |
 | Click on the page        | Clear the selection                                      |
 | Click a link             | Follow it: to a page of the document, or open a web or mail address; its tooltip shows where it leads |
+| Click a form field       | Tick it, choose it, or type into it (Enter keeps it, Esc does not) |
 | Scroll                   | Turn pages; pan when zoomed in (a wheel turns the page at the edge) |
 | Shift + wheel            | Pan sideways when zoomed in                              |
 | Ctrl (Cmd) + scroll, pinch | Zoom around the pointer                                |

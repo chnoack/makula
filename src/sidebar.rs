@@ -374,6 +374,20 @@ impl Sidebar {
         }
     }
 
+    /// Draw the thumbnail of `page` anew: what is on it changed.
+    pub fn redraw(&self, page: PageRef) {
+        self.state.cache.borrow_mut().remove(&page);
+        if let Some(area) = self
+            .state
+            .bound
+            .borrow()
+            .get(&page)
+            .and_then(glib::WeakRef::upgrade)
+        {
+            area.queue_draw();
+        }
+    }
+
     /// Call `f` when thumbnails are dragged elsewhere, with their positions
     /// and the gap they were dropped in (0: before the first thumbnail).
     pub fn connect_pages_moved(&self, f: impl Fn(Vec<u32>, u32) + 'static) {
