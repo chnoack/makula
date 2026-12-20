@@ -2,15 +2,21 @@
 
 <img src="icons/io.github.chnoack.Makula.svg" width="128" height="128" alt="Makula icon" align="right">
 
-A clean, native PDF previewer written in Rust. Makula runs natively on Linux
-with Wayland and X11, and also builds and runs on macOS. It provides a clean decluttered UI:
-a quiet header bar, one page filling the view on a neutral canvas, an optional
-thumbnail sidebar, and no menu bar. The canvas follows the system's light or
-dark style.
+A clean, native PDF viewer and editor for Linux and macOS, written in Rust.
+Makula shows one page at a time, filling the window, with a quiet header
+bar, an optional thumbnail sidebar and no menu bar; it follows the system's
+light or dark style, on Wayland and X11.
+
+Besides reading, it edits: delete, move, rotate and insert pages, redact
+for good, fill in forms, sign with your handwritten signature, highlight
+and mark areas, and recognize the text of scans (OCR). Images open as
+pages too. Changes are written back into the PDF.
+
+<img src="screenshots/Makula-screenshot-1.png" width="500" alt="Makula showing a PDF page, with page thumbnails on the left and the shortcut footer at the bottom">
 
 Built with GTK 4, libadwaita and Poppler. Packages for Debian, Ubuntu,
-Fedora and Arch, a Flatpak and an AppImage come with each release: see
-[Installing](#installing).
+Fedora and Arch (and CachyOS, Manjaro, EndeavourOS), a Flatpak and an
+AppImage come with each release: see [Installing](#installing).
 
 ## Features
 
@@ -306,20 +312,37 @@ switch on: a page is never turned into an image for text recognition.
 
 ## Installing
 
-Each [release](https://github.com/chnoack/makula/releases) has packages for
-x86-64 Linux, built and tested for:  Debian 13, Ubuntu 24.04, Ubuntu 26.04, Fedora 44, Fedora 45, Arch or any Linux OS with Flatpak or as AppImage. Download them from the **Assets** list at the bottom of the
-[latest release](https://github.com/chnoack/makula/releases/latest) (on the
-overview of all releases, click “Assets” to unfold it).
+Ready-made downloads are on the
+[latest release](https://github.com/chnoack/makula/releases/latest), in the
+**Assets** list at the bottom of the page (on the overview of all releases,
+click “Assets” to unfold it). They are for **x86-64 Linux**. On other
+processors (ARM) and on **macOS**, build Makula from source: see
+[Building and installing from source](#building-and-installing-from-source).
+There is no Windows version.
 
-The packages use the system's GTK, libadwaita and
-Poppler, and recommend the image loaders and Tesseract. The Flatpak runs on
-the GNOME runtime, which it downloads from Flathub, and brings Tesseract
-with German and English; it does not update itself, so install the next
-release's file over it. The AppImage bundles everything but Tesseract. What
-each opens: Ubuntu 24.04 has no JPEG XL loader, and Fedora's HEIC loader
-needs `libheif-freeworld` from RPM Fusion.
+Pick the file for your system, then install it:
 
-To build from source, see [Building and installing from source](#building-and-installing-from-source).
+| System | Install the downloaded file with |
+|---|---|
+| Debian 13, Ubuntu 24.04, Ubuntu 26.04 | `sudo apt install ./makula_*.deb` (the `.deb` for your release) |
+| Fedora 44, Fedora 45 | `sudo dnf install ./makula-*.rpm` (the `.rpm` for your release) |
+| Arch and Arch-based: CachyOS, EndeavourOS, Manjaro | `sudo pacman -U makula-*.pkg.tar.zst` |
+| Any other Linux, with Flatpak | `flatpak install --user makula-*.flatpak` |
+| Any other Linux (glibc 2.39 or newer) | `chmod +x Makula-*.AppImage`, then run that file |
+
+Then start Makula from your application launcher, or from a terminal with
+`makula document.pdf` (Flatpak: `flatpak run io.github.chnoack.Makula
+document.pdf`); the packages and the Flatpak also offer it for opening PDFs
+and images in your file manager. The AppImage is started by running the
+file itself, and adds no launcher entry.
+
+What each brings: the packages use the system's GTK, libadwaita and Poppler,
+and recommend the image loaders and Tesseract (text recognition, English).
+The Flatpak runs on the GNOME runtime, which it downloads from Flathub, and
+brings Tesseract with German and English; it does not update itself, so
+install the next release's file over it. The AppImage bundles everything
+but Tesseract. Ubuntu 24.04 has no JPEG XL loader, and on Fedora HEIC
+images need `libheif-freeworld` from RPM Fusion.
 
 ## Building and installing from source
 
