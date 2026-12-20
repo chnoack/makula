@@ -14,6 +14,8 @@ url='https://github.com/chnoack/makula'
 license=('MIT' 'Apache-2.0')
 depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc' 'pango' 'poppler-glib')
 makedepends=('cargo')
+# The release build has no debug info for a debug package.
+options=('!debug')
 optdepends=(
 	'libheif: open HEIC images'
 	'tesseract: text recognition'
@@ -21,7 +23,7 @@ optdepends=(
 	'tesseract-data-deu: text recognition in German'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('bb3344935ca7f2d9605c42be850e09f3cb13d25b1278966a2f595749b310855d')
 
 prepare() {
 	cd "$pkgname-$pkgver"

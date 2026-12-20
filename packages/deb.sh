@@ -26,7 +26,8 @@ rm -rf /build && mkdir /build
 cd /build
 . /etc/os-release
 cargo deb --variant "$variant" --deb-revision "1~${ID}${VERSION_ID}" --output /out >/dev/null
-deb=$(ls /out/makula_*"~${ID}${VERSION_ID}"_*.deb)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+deb=/out/makula_${version}-1~${ID}${VERSION_ID}_amd64.deb
 chown "$(stat -c %u:%g /out)" "$deb"
 echo "$deb"
 dpkg-deb --field "$deb" Depends Recommends | fold -s -w 100 | sed 's/^/    /'
