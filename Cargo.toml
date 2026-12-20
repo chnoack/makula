@@ -20,3 +20,44 @@ poppler = { version = "0.26", package = "poppler-rs", features = ["v21_12"] }
 
 [dev-dependencies]
 cairo-rs = { version = "0.22", features = ["pdf"] }
+
+# Debian and Ubuntu packages, built with cargo-deb by packages/deb.sh: one
+# variant for each release, for the image loaders and libjxl it has.
+[package.metadata.deb]
+name = "makula"
+maintainer = "chnoack <chnoack@users.noreply.github.com>"
+copyright = "2026, Christian Noack"
+license-file = ["LICENSE", "0"]
+section = "graphics"
+priority = "optional"
+extended-description = """\
+A clean, native PDF previewer: one page fills the window on a quiet canvas, \
+with an optional thumbnail sidebar and no menu bar. It searches, selects and \
+copies text, deletes, moves and rotates pages, redacts, highlights, recognizes \
+text in scans with Tesseract, and opens PNG, JPEG, JPEG XL, TIFF and HEIC \
+images as documents."""
+depends = "$auto"
+assets = [
+    ["target/release/makula", "usr/bin/", "755"],
+    ["linux/io.github.chnoack.Makula.desktop", "usr/share/applications/", "644"],
+    ["linux/io.github.chnoack.Makula.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["icons/io.github.chnoack.Makula.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["README.md", "usr/share/doc/makula/", "644"],
+]
+
+[package.metadata.deb.variants.debian13]
+name = "makula"
+recommends = "heif-gdk-pixbuf, libheif-plugin-libde265, libjxl-gdk-pixbuf, libjxl0.11, tesseract-ocr, tesseract-ocr-eng"
+suggests = "tesseract-ocr-deu"
+
+# No JPEG XL loader exists for 24.04: JPEG XL images do not open.
+[package.metadata.deb.variants.ubuntu2404]
+name = "makula"
+recommends = "heif-gdk-pixbuf, libheif-plugin-libde265, tesseract-ocr, tesseract-ocr-eng"
+suggests = "libjxl0.7, tesseract-ocr-deu"
+
+# GdkPixbuf loads images with glycin here.
+[package.metadata.deb.variants.ubuntu2604]
+name = "makula"
+recommends = "glycin-loaders, libheif-plugin-libde265, libjxl0.11, tesseract-ocr, tesseract-ocr-eng"
+suggests = "tesseract-ocr-deu"

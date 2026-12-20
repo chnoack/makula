@@ -1,0 +1,48 @@
+# Maintainer: chnoack <chnoack@users.noreply.github.com>
+#
+# Arch package for Makula. packages/arch.sh builds it from the working copy;
+# for the AUR, the source is the release tag, and sha256sums is filled in
+# (updpkgsums) once the tag exists.
+pkgname=makula
+pkgver=0.8.0
+pkgrel=1
+pkgdesc='Preview PDF documents and images'
+arch=('x86_64')
+url='https://github.com/chnoack/makula'
+# Makula is MIT; the embedded glyphless font for recognized text is
+# Tesseract's, Apache-2.0.
+license=('MIT' 'Apache-2.0')
+depends=('cairo' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc' 'pango' 'poppler-glib')
+makedepends=('cargo')
+optdepends=(
+	'libheif: open HEIC images'
+	'tesseract: text recognition'
+	'tesseract-data-eng: text recognition in English'
+	'tesseract-data-deu: text recognition in German'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+	cd "$pkgname-$pkgver"
+	export RUSTUP_TOOLCHAIN=stable
+	cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+	cd "$pkgname-$pkgver"
+	export RUSTUP_TOOLCHAIN=stable
+	export CARGO_TARGET_DIR=target
+	cargo build --frozen --release
+}
+
+package() {
+	cd "$pkgname-$pkgver"
+	install -Dm755 target/release/makula -t "$pkgdir/usr/bin"
+	install -Dm644 linux/io.github.chnoack.Makula.desktop -t "$pkgdir/usr/share/applications"
+	install -Dm644 linux/io.github.chnoack.Makula.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+	install -Dm644 icons/io.github.chnoack.Makula.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+	install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+	install -Dm644 src/ocr/glyphless.LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+	install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname"
+}

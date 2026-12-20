@@ -412,6 +412,41 @@ opens the Open and Print dialogs with the bundled CUPS backend, and fails
 on any warning from Makula. The AppImage bundles Poppler, so passing it on
 means meeting the GPL (see [License](#license)).
 
+### Packages for Debian, Ubuntu, Fedora and Arch
+
+`packages/build.sh` builds native packages into `target/packages`, each in a
+Docker container of the release it is for, against that release's GTK,
+libadwaita and Poppler (1–2 MB each):
+
+```sh
+packages/build.sh                      # all of them
+packages/build.sh ubuntu2404 arch      # some: debian13 ubuntu2404 ubuntu2604 fedora44 fedora45 arch
+packages/test.sh                       # installs and checks each on a fresh container
+```
+
+| Target       | Package                                   | Built with                       |
+|--------------|-------------------------------------------|----------------------------------|
+| `debian13`   | `makula_<version>-1~debian13_amd64.deb`    | cargo-deb (`Cargo.toml`)         |
+| `ubuntu2404` | `makula_<version>-1~ubuntu24.04_amd64.deb` | cargo-deb                        |
+| `ubuntu2604` | `makula_<version>-1~ubuntu26.04_amd64.deb` | cargo-deb                        |
+| `fedora44`   | `makula-<version>-1.fc44.x86_64.rpm`       | `packages/makula.spec`           |
+| `fedora45`   | `makula-<version>-1.fc45.x86_64.rpm`       | `packages/makula.spec`           |
+| `arch`       | `makula-<version>-1-x86_64.pkg.tar.zst`    | `packages/PKGBUILD`, with namcap |
+
+Each depends on the libraries the binary links, and recommends (on Arch:
+names as optional) the image loaders for HEIC and JPEG XL, libjxl and
+Tesseract with English. What opens differs with what a release has: Ubuntu
+24.04 has no JPEG XL image loader, and Fedora leaves the HEVC decoding HEIC
+takes to RPM Fusion (`libheif-freeworld`). The version is that of
+`Cargo.toml`; `packages/makula.spec` (with its changelog) and
+`packages/PKGBUILD` must match it, which the build checks. For the AUR,
+`PKGBUILD` takes the release tag's tarball, its checksum filled in with
+`updpkgsums` once the tag exists.
+
+`packages/test.sh` installs each package with what it recommends, opens a
+PDF and images in windows on a headless display, the Open and Print dialogs,
+and fails on any warning from Makula.
+
 ### macOS app bundle
 
 ```sh
@@ -493,6 +528,13 @@ appimage/
 ├── libadwaita-no-appstream.py     builds libadwaita without AppStream
 ├── test.sh                        checks the AppImage on a fresh Fedora (Docker)
 └── test/                          the Fedora test: container and checks
+packages/
+├── build.sh                       builds the packages, each in its release's container (Docker)
+├── deb.sh, rpm.sh, arch.sh        the build steps for each kind, run in those containers
+├── makula.spec                    Fedora package
+├── PKGBUILD                       Arch package
+├── test.sh                        installs and checks each package on a fresh container
+└── test/                          the checks run there
 macos/
 └── Info.plist                        app bundle metadata, used by scripts/macos-bundle.sh
 scripts/
