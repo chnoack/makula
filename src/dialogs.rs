@@ -53,9 +53,18 @@ pub struct DocumentInfo {
     pub path: String,
     /// `None` if its size could not be read.
     pub size: Option<u64>,
-    pub pages: i32,
-    pub encrypted: bool,
-    pub signed: bool,
+    pub kind: DocumentKind,
+}
+
+/// What the open document is, with the facts shown about that kind.
+pub enum DocumentKind {
+    Pdf {
+        pages: i32,
+        encrypted: bool,
+        signed: bool,
+    },
+    /// An image opened as a page: its size in pixels, as shown.
+    Image { width: i32, height: i32 },
 }
 
 /// A row with a value label on the trailing side.
@@ -200,12 +209,21 @@ pub fn show_help(parent: &impl IsA<gtk::Widget>, document: Option<DocumentInfo>)
             group.add(&value_row("Path", &doc.path));
             let size = doc.size.map(human_size).unwrap_or_else(|| "—".to_owned());
             group.add(&value_row("Size", &size));
-            group.add(&value_row("Pages", &doc.pages.to_string()));
-            group.add(&value_row(
-                "Encrypted",
-                if doc.encrypted { "Yes" } else { "No" },
-            ));
-            group.add(&value_row("Signed", if doc.signed { "Yes" } else { "No" }));
+            let yes_no = |b: bool| if b { "Yes" } else { "No" };
+            match doc.kind {
+                DocumentKind::Pdf {
+                    pages,
+                    encrypted,
+                    signed,
+                } => {
+                    group.add(&value_row("Pages", &pages.to_string()));
+                    group.add(&value_row("Encrypted", yes_no(encrypted)));
+                    group.add(&value_row("Signed", yes_no(signed)));
+                }
+                DocumentKind::Image { width, height } => {
+                    group.add(&value_row("Resolution", &format!("{width}×{height}")));
+                }
+            }
         }
         None => group.add(
             &adw::ActionRow::builder()

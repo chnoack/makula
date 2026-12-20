@@ -173,6 +173,8 @@ fn checked(
 /// a temporary file removed with the document.
 pub(super) struct Converted {
     pub(super) image: gio::File,
+    /// Its width and height in pixels, as shown.
+    pub(super) size: (i32, i32),
     pdf: std::path::PathBuf,
 }
 
@@ -216,10 +218,12 @@ impl OpenDocument {
         use std::io::Write;
         let name = display_name(file);
         let bytes = read_pdf(file)?;
-        let pdf = crate::image::to_pdf(&name, &bytes).map_err(|e| format!("“{name}”: {e}"))?;
+        let (pdf, size) =
+            crate::image::convert(&name, &bytes).map_err(|e| format!("“{name}”: {e}"))?;
         let (path, mut out) = temporary_pdf()?;
         let converted = Converted {
             image: file.clone(),
+            size,
             pdf: path.clone(),
         };
         out.write_all(&pdf).map_err(|e| e.to_string())?;
@@ -756,7 +760,8 @@ impl OpenDocument {
     }
 
     /// Facts about this document for the info dialog: its name, location,
-    /// size on disk, page count, and whether it is encrypted or signed.
+    /// size on disk, and page count and whether it is encrypted or signed,
+    /// or, for an image, its size in pixels.
     /// Reads the file anew (cheaply: `lopdf`'s metadata-only loader) since
     /// encryption is not something poppler reports once a file is open.
     pub(super) fn info(&self) -> crate::dialogs::DocumentInfo {
@@ -767,23 +772,33 @@ impl OpenDocument {
             .as_deref()
             .and_then(|p| std::fs::metadata(p).ok())
             .map(|m| m.len());
-        let encrypted = path
-            .as_deref()
-            .and_then(|p| match self.password.as_deref() {
-                Some(password) => lopdf::Document::load_metadata_with_password(p, password).ok(),
-                None => lopdf::Document::load_metadata(p).ok(),
-            })
-            .is_some_and(|metadata| metadata.encrypted);
         let display_path = path
             .as_deref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| file.uri().to_string());
+        let kind = match &self.image {
+            Some(converted) => crate::dialogs::DocumentKind::Image {
+                width: converted.size.0,
+                height: converted.size.1,
+            },
+            None => crate::dialogs::DocumentKind::Pdf {
+                pages: self.n_pages(),
+                encrypted: path
+                    .as_deref()
+                    .and_then(|p| match self.password.as_deref() {
+                        Some(password) => {
+                            lopdf::Document::load_metadata_with_password(p, password).ok()
+                        }
+                        None => lopdf::Document::load_metadata(p).ok(),
+                    })
+                    .is_some_and(|metadata| metadata.encrypted),
+                signed: self.document.n_signatures() > 0,
+            },
+        };
         crate::dialogs::DocumentInfo {
             path: display_path,
             size,
-            pages: self.n_pages(),
-            encrypted,
-            signed: self.document.n_signatures() > 0,
+            kind,
         }
     }
 
@@ -1135,7 +1150,15 @@ pub(super) mod insert_tests {
         assert_eq!(doc.n_pages(), 1);
         assert!(!doc.is_edited(), "nothing to save yet");
         // Its own file, not the PDF made of it, is what is shown about it.
-        assert_eq!(doc.info().path, image.display().to_string());
+        let info = doc.info();
+        assert_eq!(info.path, image.display().to_string());
+        assert!(matches!(
+            info.kind,
+            crate::dialogs::DocumentKind::Image {
+                width: 300,
+                height: 200
+            }
+        ));
         let shown = gio::prelude::FileExt::path(&doc.file).unwrap();
         assert_ne!(shown, image);
         assert!(shown.exists());

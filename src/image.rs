@@ -47,12 +47,24 @@ pub fn is_image(name: &str, start: &[u8]) -> bool {
 /// A PDF of one page showing the image `bytes` (from the file `name`, for
 /// its type).
 pub fn to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    convert(name, bytes).map(|(pdf, _)| pdf)
+}
+
+/// Like `to_pdf`, with the image's size in pixels as it is shown: width
+/// and height, after turning it like a camera says.
+pub fn convert(name: &str, bytes: &[u8]) -> Result<(Vec<u8>, (i32, i32)), String> {
     let pixbuf = decode(bytes)?;
     let (width, height) = (pixbuf.width(), pixbuf.height());
     let orientation = pixbuf
         .option("orientation")
         .and_then(|o| o.parse::<u8>().ok())
         .unwrap_or(1);
+    // Orientations 5 to 8 turn it by a quarter.
+    let shown = if (5..=8).contains(&orientation) {
+        (height, width)
+    } else {
+        (width, height)
+    };
     let dpi = resolution(&pixbuf);
 
     // A JPEG as it is, turned like a camera says with the page's rotation;
@@ -74,7 +86,7 @@ pub fn to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
             alpha: None,
         };
         // Its stored size, before it is turned.
-        return Ok(page_pdf(image, dpi, rotate));
+        return Ok((page_pdf(image, dpi, rotate), shown));
     }
 
     let pixbuf = pixbuf.apply_embedded_orientation().unwrap_or(pixbuf);
@@ -98,7 +110,7 @@ pub fn to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     } else {
         raw(&pixbuf)
     };
-    Ok(page_pdf(image, dpi, 0))
+    Ok((page_pdf(image, dpi, 0), shown))
 }
 
 /// The image `bytes`, decoded.
