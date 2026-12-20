@@ -307,23 +307,9 @@ switch on: a page is never turned into an image for text recognition.
 ## Installing
 
 Each [release](https://github.com/chnoack/makula/releases) has packages for
-x86-64 Linux, built and tested on the releases they are for. Download them
-from the **Assets** list at the bottom of the
+x86-64 Linux, built and tested for:  Debian 13, Ubuntu 24.04, Ubuntu 26.04, Fedora 44, Fedora 45, Arch or any Linux OS with Flatpak or as AppImage. Download them from the **Assets** list at the bottom of the
 [latest release](https://github.com/chnoack/makula/releases/latest) (on the
-overview of all releases, click “Assets” to unfold it). They are not under
-“Packages” in the repository's sidebar, which is GitHub's registry for
-container images and the like.
-
-| System |
-|---|
-| Debian 13 |
-| Ubuntu 24.04 |
-| Ubuntu 26.04 |
-| Fedora 44 |
-| Fedora 45 |
-| Arch |
-| Any, with Flatpak |
-| Any other (glibc 2.39+) |
+overview of all releases, click “Assets” to unfold it).  You can also build from source (see below).
 
 The packages use the system's GTK, libadwaita and
 Poppler, and recommend the image loaders and Tesseract. The Flatpak runs on
