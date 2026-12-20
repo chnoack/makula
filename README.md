@@ -307,7 +307,12 @@ switch on: a page is never turned into an image for text recognition.
 ## Installing
 
 Each [release](https://github.com/chnoack/makula/releases) has packages for
-x86-64 Linux, built and tested on the releases they are for:
+x86-64 Linux, built and tested on the releases they are for. Download them
+from the **Assets** list at the bottom of the
+[latest release](https://github.com/chnoack/makula/releases/latest) (on the
+overview of all releases, click “Assets” to unfold it). They are not under
+“Packages” in the repository's sidebar, which is GitHub's registry for
+container images and the like.
 
 | System | File | Install |
 |---|---|---|
