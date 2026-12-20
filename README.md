@@ -314,19 +314,18 @@ overview of all releases, click “Assets” to unfold it). They are not under
 “Packages” in the repository's sidebar, which is GitHub's registry for
 container images and the like.
 
-| System | File | Install |
-|---|---|---|
-| Debian 13 | `makula_<version>-1.debian13_amd64.deb` | `sudo apt install ./makula_<version>-1.debian13_amd64.deb` |
-| Ubuntu 24.04 | `makula_<version>-1.ubuntu24.04_amd64.deb` | `sudo apt install ./makula_<version>-1.ubuntu24.04_amd64.deb` |
-| Ubuntu 26.04 | `makula_<version>-1.ubuntu26.04_amd64.deb` | `sudo apt install ./makula_<version>-1.ubuntu26.04_amd64.deb` |
-| Fedora 44 | `makula-<version>-1.fc44.x86_64.rpm` | `sudo dnf install ./makula-<version>-1.fc44.x86_64.rpm` |
-| Fedora 45 | `makula-<version>-1.fc45.x86_64.rpm` | `sudo dnf install ./makula-<version>-1.fc45.x86_64.rpm` |
-| Arch | `makula-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U makula-<version>-1-x86_64.pkg.tar.zst` |
-| Any, with Flatpak | `makula-<version>-x86_64.flatpak` | `flatpak install --user makula-<version>-x86_64.flatpak` |
-| Any other (glibc 2.39+) | `Makula-<version>-x86_64.AppImage` | `chmod +x Makula-<version>-x86_64.AppImage`, then run it |
+| System |
+|---|
+| Debian 13 |
+| Ubuntu 24.04 |
+| Ubuntu 26.04 |
+| Fedora 44 |
+| Fedora 45 |
+| Arch |
+| Any, with Flatpak |
+| Any other (glibc 2.39+) |
 
-`SHA256SUMS` lists the files' checksums: `sha256sum -c SHA256SUMS
---ignore-missing`. The packages use the system's GTK, libadwaita and
+The packages use the system's GTK, libadwaita and
 Poppler, and recommend the image loaders and Tesseract. The Flatpak runs on
 the GNOME runtime, which it downloads from Flathub, and brings Tesseract
 with German and English; it does not update itself, so install the next
