@@ -71,6 +71,15 @@
   </provides>
 
   <releases>
+    <release version="0.8.0" date="2026-12-20">
+      <description>
+        <ul>
+          <li>Packages for Debian 13, Ubuntu 24.04 and 26.04, Fedora 44 and 45 and Arch, and an AppImage</li>
+          <li>The info dialog shows an image's size in pixels</li>
+          <li>The canvas turns dark with a dark style on GTK before 4.20 too</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.6" date="2026-12-19">
       <description>
         <ul>
