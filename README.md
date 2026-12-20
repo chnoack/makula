@@ -9,7 +9,9 @@ header bar, one page filling the view on a neutral canvas, an optional
 thumbnail sidebar, and no menu bar. The canvas follows the system's light or
 dark style.
 
-Built with GTK 4, libadwaita and Poppler.
+Built with GTK 4, libadwaita and Poppler. Packages for Debian, Ubuntu,
+Fedora and Arch, a Flatpak and an AppImage come with each release: see
+[Installing](#installing).
 
 ## Features
 
@@ -40,12 +42,25 @@ Built with GTK 4, libadwaita and Poppler.
 - **Deleting and reordering pages**: with the thumbnails open, selected
   pages can be deleted, and dragging thumbnails moves their pages (the list
   scrolls when dragging near its edge). Ctrl-click and Shift-click select
-  several thumbnails, to rotate or delete them together. The last deletion
-  or move can be undone (also from the note after deleting), until the
-  document is saved
-- **Saving** writes changes (page rotations, deletions and the new page
-  order) back into the PDF, only if there are any. The title shows “Edited”
-  while changes are pending, and closing or quitting asks whether to save
+  several thumbnails, to rotate or delete them together
+- **Inserting pages** (`i`) from other PDFs or images: at the beginning,
+  after the current page (or the selected thumbnails), or at the end. Their
+  form fields, layers and, in tagged PDFs, their structure come along
+- **Redaction** (`x`): drag over areas to remove them for good on saving.
+  The text, images and drawings under them are taken out of the file, not
+  just covered; where that cannot be done safely, the page is turned into an
+  image with the areas blacked out. The result is checked before saving
+- **Marking areas** (`a`): drag a rectangle to frame an area with a colored
+  border and a light fill, then pick its color; a click on it edits it
+  until saved
+- **Highlighting** (`h`) the selected text in yellow, written into the page
+  on saving
+- **Undo** (`u`): the last page deletion, move or insertion, redaction,
+  mark, highlight, form entry or text recognition, until the document is
+  saved
+- **Saving** writes the changes back into the PDF, only if there are any:
+  see [Saving](#saving). The title shows “Edited” while changes are
+  pending, and closing or quitting asks whether to save
 - **Reopens where you left off**: each file opens again at the page,
   zoom and scroll position it was left at. The last 1000 files are kept in
   `~/.local/state/makula/positions` (or under `$XDG_STATE_HOME`); delete
@@ -102,12 +117,16 @@ Built with GTK 4, libadwaita and Poppler.
   open in the browser or mail program. The tooltip shows where a link leads
   before following it, and links that would start programs, open local
   files or other documents are not followed
-- **Right-click menu** with copy, selection, zoom, rotation and save
+- **Right-click menu** with copy and highlight, selection, zoom, two pages
+  and presenting, rotation, inserting, redacting, marking and signing, and
+  saving and printing
 - **Images** (PNG, JPEG, JPEG XL, TIFF, HEIC) open as documents of one
   page, and can be inserted as pages: see [Opening files](#opening-files)
 - **Text recognition (OCR)** with [Tesseract](https://github.com/tesseract-ocr/tesseract),
   for scans: see [Recognizing text](#recognizing-text)
-- **Help**: about the app, the open document, all shortcuts and mouse gestures in one dialog
+- **Help**: about the app, the open document (its size, and pages,
+  encryption and signatures for a PDF or the resolution for an image), all
+  shortcuts and mouse gestures in one dialog
 
 ## Keyboard
 
@@ -133,13 +152,17 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | `r` / `l`                 | Rotate the current page (or the selected thumbnails) 90° right / left |
 | `R` / `L`                 | Rotate all pages 90° right / left                            |
 | `Delete`                  | Delete the pages selected in the thumbnails                  |
-| `u`                       | Undo the last page deletion or move, until saved (also `Ctrl+Z`) |
+| `i`, `Insert`             | Insert the pages of another PDF or images: at the beginning, after the current page (or the selected thumbnails), or at the end |
+| `u`                       | Undo the last page deletion, move or insertion, redaction, mark, highlight, form entry or text recognition, until saved (also `Ctrl+Z`) |
 | `v`                       | Select the text of the current page                          |
 | `V`                       | Select the text of the whole document (also `Ctrl+A`)        |
 | `y`                       | Copy the selection (also `Ctrl+C`)                           |
+| `h`                       | Highlight the selected text in yellow, written on saving     |
 | `Esc`                     | Close the search field, then the thumbnails; then clear the selection and search highlights |
 | `o`                       | Open a document or an image (also `Ctrl+O`)                  |
 | `t`                       | Recognize text (OCR) with Tesseract                          |
+| `x`                       | Redact: drag over an area to remove it for good on saving (`Esc` cancels) |
+| `a`                       | Mark: drag to frame an area with a colored border, then pick its color (`Esc` cancels) |
 | `e`                       | Sign: click where your signature goes, or drag the area it fills |
 | `E`                       | Sign with a new signature: draw or load one in place of the one kept, then place it |
 | `s`                       | Save changes into the PDF, if there are any (also `Ctrl+S`)  |
@@ -157,6 +180,7 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | Click on the page        | Clear the selection                                      |
 | Click a link             | Follow it: to a page of the document, or open a web or mail address; its tooltip shows where it leads |
 | Click a form field       | Tick it, choose it, or type into it (Enter keeps it, Esc does not) |
+| Click a mark             | Change its color or delete it (until saved)              |
 | Click a signature        | Change its ink, draw a new one, or delete it (until saved) |
 | Drag a signature         | Move it; by a corner, resize it (until saved)            |
 | Scroll                   | Turn pages; pan when zoomed in (a wheel turns the page at the edge) |
@@ -164,12 +188,12 @@ On macOS, `Cmd` takes the place of `Ctrl` in every shortcut below.
 | Ctrl (Cmd) + scroll, pinch | Zoom around the pointer                                |
 | Click a thumbnail        | Go to that page                                          |
 | Click a contents entry   | Go to its chapter or section; the arrow opens and closes it |
-| Right-click on the page  | Copy, select page / all, zoom (incl. fit page / width), rotate page / all pages, save, save as |
+| Right-click on the page  | Copy, highlight, select page / all, zoom (incl. fit page / width), two pages, present, rotate page / all pages, insert pages, redact, mark, sign, save, save as, print |
 | Ctrl / Shift-click a thumbnail | Add it to the selection / select the range up to it |
 | Drag a thumbnail         | Move its page (or all selected pages, in their order): dropped on the upper half of another thumbnail it goes before that page, on the lower half after it |
 | Header buttons           | Left: thumbnails, open, save. Right: rotate left / right, zoom out / in, previous / next page |
 | Footer entries           | Run the listed command                                   |
-| Drop a PDF on the window | Open it                                                  |
+| Drop a PDF or image on the window | Open it                                         |
 
 ## Opening files
 
@@ -195,13 +219,17 @@ page of its own.
 
 ## Saving
 
-Page rotations, deleted pages and a new page order can be saved. Rotations
-and reordering are saved as an incremental update to the PDF (via [lopdf](https://crates.io/crates/lopdf)):
-the original bytes stay untouched and only the modified page objects are
-added. Deleting pages rewrites the whole file instead, so the deleted pages,
-and the images and fonts only they used, are really gone from it rather than
-just hidden behind an update. A new page order replaces the page tree with
-one flat list of pages; what a page inherited from its old parent nodes
+Rotations, a new page order, highlights, marks, signatures, form entries
+and recognized text are saved as an incremental update to the PDF (via
+[lopdf](https://crates.io/crates/lopdf)): the original bytes stay untouched
+and only the new and modified objects are added, so existing digital
+signatures stay valid. Deleting pages, inserting pages, redacting and
+replacing recognized text rewrite the whole file instead, so what was
+removed, and the images and fonts only it used, is really gone from it
+rather than just hidden behind an update. In a digitally signed document
+that would break the signatures, so Makula asks first.
+
+A new page order replaces the page tree with one flat list of pages; what a page inherited from its old parent nodes
 (fonts and other resources, page size, rotation) is copied into the page, so
 it looks the same afterwards. Links and bookmarks keep pointing at their
 pages wherever they move; those that pointed at a deleted page show the
@@ -217,10 +245,10 @@ Closing or quitting meanwhile waits for the write to finish.
 
 Encrypted PDFs stay encrypted: the appended update is encrypted with the
 file's existing key, so the password needed to open it does not change. When
-pages are deleted, the rewritten file is encrypted anew with AES-256 and the
+the file is rewritten, it is encrypted anew with AES-256 and the
 same password. A file protected only by an owner password (one that opens
 without a password) cannot keep that protection when rewritten, so deleting
-its pages works only through Save As. The
+pages, inserting and redacting work only through Save As. The
 password is kept in memory only while the document is open.
 
 **Save As** (`S`) asks for a file name and folder and offers to encrypt the
@@ -243,6 +271,11 @@ program; only this needs it:
 | Debian/Ubuntu | `tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng`          |
 | Fedora        | `tesseract tesseract-langpack-deu tesseract-langpack-eng`    |
 | macOS         | `brew install tesseract tesseract-lang`                      |
+
+The packages from the [releases](#installing) recommend Tesseract with
+English, so it comes along unless recommended packages are left out. The
+Flatpak brings its own, with German and English; the AppImage uses the
+system's.
 
 A dialog asks for the pages (this page, the selected pages, or all) and the
 languages, out of those installed: German and English at first, then the
@@ -272,6 +305,33 @@ switch on: a page is never turned into an image for text recognition.
 - On Wayland, copied text is owned by Makula: without a clipboard manager it
   is no longer available after Makula quits.
 
+## Installing
+
+Each [release](https://github.com/chnoack/makula/releases) has packages for
+x86-64 Linux, built and tested on the releases they are for:
+
+| System | File | Install |
+|---|---|---|
+| Debian 13 | `makula_<version>-1.debian13_amd64.deb` | `sudo apt install ./makula_<version>-1.debian13_amd64.deb` |
+| Ubuntu 24.04 | `makula_<version>-1.ubuntu24.04_amd64.deb` | `sudo apt install ./makula_<version>-1.ubuntu24.04_amd64.deb` |
+| Ubuntu 26.04 | `makula_<version>-1.ubuntu26.04_amd64.deb` | `sudo apt install ./makula_<version>-1.ubuntu26.04_amd64.deb` |
+| Fedora 44 | `makula-<version>-1.fc44.x86_64.rpm` | `sudo dnf install ./makula-<version>-1.fc44.x86_64.rpm` |
+| Fedora 45 | `makula-<version>-1.fc45.x86_64.rpm` | `sudo dnf install ./makula-<version>-1.fc45.x86_64.rpm` |
+| Arch | `makula-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U makula-<version>-1-x86_64.pkg.tar.zst` |
+| Any, with Flatpak | `makula-<version>-x86_64.flatpak` | `flatpak install --user makula-<version>-x86_64.flatpak` |
+| Any other (glibc 2.39+) | `Makula-<version>-x86_64.AppImage` | `chmod +x Makula-<version>-x86_64.AppImage`, then run it |
+
+`SHA256SUMS` lists the files' checksums: `sha256sum -c SHA256SUMS
+--ignore-missing`. The packages use the system's GTK, libadwaita and
+Poppler, and recommend the image loaders and Tesseract. The Flatpak runs on
+the GNOME runtime, which it downloads from Flathub, and brings Tesseract
+with German and English; it does not update itself, so install the next
+release's file over it. The AppImage bundles everything but Tesseract. What
+each opens: Ubuntu 24.04 has no JPEG XL loader, and Fedora's HEIC loader
+needs `libheif-freeworld` from RPM Fusion.
+
+To build from source, see [Building](#building).
+
 ## Building
 
 Requirements: Rust ≥ 1.92, GTK ≥ 4.14, libadwaita ≥ 1.5, poppler-glib ≥ 21.12.
@@ -299,55 +359,9 @@ A binary built on one Linux distribution runs on others that have at least
 these versions (and glibc 2.35): Makula uses nothing newer, even when built
 against newer libraries.
 
-### Flatpak
+### Installing from source
 
-`flatpak/io.github.chnoack.Makula.yml` builds Makula as a Flatpak on the
-GNOME 51 runtime, with Poppler and Tesseract (and its German and English
-models) built in, so it runs the same on any distribution:
-
-```sh
-flatpak install flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
-flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak/io.github.chnoack.Makula.yml
-flatpak run io.github.chnoack.Makula
-```
-
-Each release on GitHub carries the bundle `makula-<version>-x86_64.flatpak`;
-`flatpak install --user` it, and the runtime comes from Flathub. To make one
-from the working copy, run the test script below without `--bundle`: it
-leaves it in `target/flatpak/makula.flatpak`.
-
-Flatpak builds without network access, so `flatpak/cargo-sources.json` lists
-the Rust crates to download first. After changing `Cargo.lock`, regenerate
-it with `python3 flatpak/cargo-sources.py`.
-
-To check the Flatpak on a fresh Ubuntu LTS, in Docker:
-
-```sh
-scripts/test-flatpak-ubuntu.sh                 # builds the Flatpak first
-scripts/test-flatpak-ubuntu.sh --bundle makula.flatpak --ubuntu 24.04
-```
-
-It installs Makula there with the GNOME runtime from Flathub, checks text
-recognition, opens a PDF and images in windows on a headless display, and
-quits, failing on any warning from Makula. The first run downloads the
-runtime (about 1 GB) into the Docker image; later runs reuse it.
-
-Before a release, check the dependencies for known vulnerabilities (RustSec),
-licenses compatible with MIT, duplicates and their sources
-(configured in `deny.toml`):
-
-```sh
-cargo install --locked cargo-deny   # once
-cargo deny check
-```
-
-PDF parsing and rendering happen in the system's Poppler library, so keeping
-the system packages up to date matters as much as the Rust dependencies.
-Pages, thumbnails and search run on worker threads with their own Poppler
-instances, so a hostile PDF (a “PDF bomb” that takes seconds to render) slows
-down only that page and never freezes the window.
-
-To install locally (puts the `makula` binary in `~/.cargo/bin`, on
+To install the build locally (puts the `makula` binary in `~/.cargo/bin`, on
 `PATH` by default on both Linux and macOS). On macOS this is a bare
 executable, so it shows a generic icon in the Dock; see
 [macOS app bundle](#macos-app-bundle) below for the proper icon:
@@ -372,6 +386,55 @@ cargo uninstall makula
 rm ~/.local/share/applications/io.github.chnoack.Makula.desktop
 rm ~/.local/share/icons/hicolor/scalable/apps/io.github.chnoack.Makula.svg
 ```
+
+### Checking the dependencies
+
+Before a release, check the dependencies for known vulnerabilities (RustSec),
+licenses compatible with MIT, duplicates and their sources
+(configured in `deny.toml`):
+
+```sh
+cargo install --locked cargo-deny   # once
+cargo deny check
+```
+
+PDF parsing and rendering happen in the system's Poppler library, so keeping
+the system packages up to date matters as much as the Rust dependencies.
+Pages, thumbnails and search run on worker threads with their own Poppler
+instances, so a hostile PDF (a “PDF bomb” that takes seconds to render) slows
+down only that page and never freezes the window.
+
+### Flatpak
+
+`flatpak/io.github.chnoack.Makula.yml` builds Makula as a Flatpak on the
+GNOME 51 runtime, with Poppler and Tesseract (and its German and English
+models) built in, so it runs the same on any distribution:
+
+```sh
+flatpak install flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
+flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak/io.github.chnoack.Makula.yml
+flatpak run io.github.chnoack.Makula
+```
+
+The bundle on the releases, `makula-<version>-x86_64.flatpak`, comes from
+the test script below: run without `--bundle`, it builds one from the working
+copy into `target/flatpak/makula.flatpak`.
+
+Flatpak builds without network access, so `flatpak/cargo-sources.json` lists
+the Rust crates to download first. After changing `Cargo.lock`, regenerate
+it with `python3 flatpak/cargo-sources.py`.
+
+To check the Flatpak on a fresh Ubuntu LTS, in Docker:
+
+```sh
+scripts/test-flatpak-ubuntu.sh                 # builds the Flatpak first
+scripts/test-flatpak-ubuntu.sh --bundle makula.flatpak --ubuntu 24.04
+```
+
+It installs Makula there with the GNOME runtime from Flathub, checks text
+recognition, opens a PDF and images in windows on a headless display, and
+quits, failing on any warning from Makula. The first run downloads the
+runtime (about 1 GB) into the Docker image; later runs reuse it.
 
 ### AppImage
 
@@ -448,6 +511,10 @@ takes to RPM Fusion (`libheif-freeworld`). The version is that of
 `PKGBUILD` takes the release tag's tarball, its checksum filled in with
 `updpkgsums` once the tag exists.
 
+On GitHub's release pages, the `~` in the `.deb` names turns into `.`
+(`makula_<version>-1.debian13_amd64.deb`): GitHub does not allow it in file
+names.
+
 `packages/test.sh` installs each package with what it recommends, opens a
 PDF and images in windows on a headless display, the Open and Print dialogs,
 and fails on any warning from Makula.
@@ -487,35 +554,76 @@ chmod +x ~/.cargo/bin/makula
 `makula file.pdf` then opens that file through the bundle. To uninstall,
 remove both: `rm -rf ~/Applications/Makula.app ~/.cargo/bin/makula`.
 
+### Releasing
+
+1. Set the new version in `Cargo.toml` (and `cargo build` for `Cargo.lock`),
+   `packages/makula.spec` (with a changelog entry), `packages/PKGBUILD` and
+   the `<releases>` of `linux/io.github.chnoack.Makula.metainfo.xml`.
+2. Run `cargo clippy`, `cargo test` and `cargo deny check`; commit as
+   “Makula <version>”, tag `v<version>` and push both.
+3. From the clean tag, build and test everything: `appimage/build.sh`,
+   `appimage/test.sh`, `packages/build.sh`, `packages/test.sh`, and
+   `scripts/test-flatpak-ubuntu.sh` (then with `--bundle … --ubuntu 24.04`).
+4. Fill in the `PKGBUILD`'s checksum for the tag's tarball (`updpkgsums`).
+5. Create the GitHub release as a draft with all files and `SHA256SUMS`
+   (with the `.deb` names as GitHub shows them), check it, then publish it.
+
 ## Project layout
 
 ```
 src/
-├── main.rs       application entry point
-├── viewer/       one document window
-│   ├── mod.rs        widgets, actions, keyboard, which commands are enabled
-│   ├── document.rs   the open PDF, its unsaved edits and the page order with undo
-│   ├── navigation.rs page turns, scrolling, zoom, rotation, deleting and moving pages
-│   ├── canvas.rs     mouse: text selection, context menu, scroll, pinch
-│   ├── draw.rs       page bitmap, selection and search highlights
-│   ├── find.rs       search bar and incremental search
-│   ├── ocr.rs        the text recognition dialog and its progress
-│   └── files.rs      open, password prompt, save, Save As, close prompt
-├── commands.rs   the one table of commands, key bindings and help texts
-├── layout.rs     zoom steps, page placement and coordinate conversion
-├── rotation.rs   90° page rotation maths
-├── render.rs     page rendering (shared by page view and thumbnails)
-├── worker.rs     rendering and search threads with their own Poppler instance
-├── sidebar.rs    page thumbnail sidebar, drag and drop of pages
-├── selection.rs  selection model and text extraction (Poppler)
-├── search.rs     text search and match navigation
-├── image.rs      images as PDFs of one page, to open and insert them
-├── save.rs       writing PDFs: incremental updates, rewrites, Save As, encryption (lopdf)
-├── ocr/          text recognition: running Tesseract, the invisible text layer
-│                 (glyphless.ttf: Tesseract's glyphless font, Apache-2.0)
-├── footer.rs     ratatui-style shortcut footer
-├── dialogs.rs    help and about dialogs
-└── style.rs      stylesheet
+├── main.rs        application entry point
+├── viewer/        one document window
+│   ├── mod.rs         the window: header bar, canvas, sidebar, footer, actions
+│   ├── widgets.rs     widgets built once: header bar, search bar, right-click menu
+│   ├── enabled.rs     which commands can run at the moment
+│   ├── document.rs    the open PDF, its unsaved edits and undo
+│   ├── navigation.rs  page turns, scrolling, zoom, rotation, deleting and moving pages
+│   ├── canvas.rs      mouse: text selection, context menu, scroll, pinch
+│   ├── tool.rs        what a drag on the page does: select, redact or mark
+│   ├── draw.rs        page bitmap, selection, search highlights and unsaved edits
+│   ├── find.rs        search bar and incremental search
+│   ├── status.rs      what the footer's status and the search bar's label say
+│   ├── links.rs       following links, and going back
+│   ├── forms.rs       filling in form fields
+│   ├── highlight.rs   highlighting the selected text
+│   ├── markup.rs      marking areas, and their color popover
+│   ├── redact.rs      drawing the areas to redact
+│   ├── sign.rs        placing, moving and editing signatures
+│   ├── ocr.rs         the text recognition dialog and its progress
+│   ├── present.rs     presentation mode
+│   ├── print.rs       printing, with the unsaved changes
+│   └── files.rs       open, password prompt, save, Save As, close prompt
+├── commands.rs    the one table of commands, key bindings and help texts
+├── layout.rs      zoom steps, page placement and coordinate conversion
+├── rotation.rs    90° page rotation maths
+├── render.rs      page rendering (shared by page view and thumbnails)
+├── worker.rs      rendering and search threads with their own Poppler instance
+├── page.rs        naming a page of a document made of several files
+├── positions.rs   where each file was left, to reopen it there
+├── sidebar.rs     page thumbnail sidebar, drag and drop of pages
+├── contents.rs    the table of contents in the sidebar
+├── outline.rs     reading a document's table of contents
+├── attachments.rs embedded files, listed in the sidebar
+├── selection.rs   selection model and text extraction (Poppler)
+├── search.rs      text search and match navigation
+├── links.rs       the links on a page and where they lead
+├── forms.rs       form fields: reading them and writing their values
+├── rules.rs       what a form expects in a text field (numbers, dates, …)
+├── highlight.rs   writing highlights into the page
+├── markup.rs      writing marks into the page
+├── signature.rs   your handwritten signature: drawn, loaded, kept, written
+├── redact/        removing what lies under redacted areas, and checking it
+├── image.rs       images as PDFs of one page, to open and insert them
+├── export.rs      saving pages as PNG or JPEG XL images
+├── jxl.rs         JPEG XL encoding with libjxl, loaded when needed
+├── save.rs        writing PDFs: incremental updates, rewrites, Save As, encryption (lopdf)
+├── save/insert.rs copying the pages of other PDFs in
+├── ocr/           text recognition: running Tesseract, the invisible text layer
+│                  (glyphless.ttf: Tesseract's glyphless font, Apache-2.0)
+├── footer.rs      ratatui-style shortcut footer
+├── dialogs.rs     help dialog
+└── style.rs       stylesheet
 icons/
 └── io.github.chnoack.Makula.svg       app icon, shared by the Linux and macOS packaging
 linux/
