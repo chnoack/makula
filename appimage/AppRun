@@ -1,0 +1,29 @@
+#!/bin/sh
+# Start Makula from its AppImage. The bundled programs and libraries find
+# one another by their RUNPATH, not LD_LIBRARY_PATH, so the programs Makula
+# starts (qpdf, tesseract, djxl) run with the system's own libraries.
+HERE=$(dirname "$(readlink -f "$0")")
+
+# Poppler's encodings for Chinese, Japanese and Korean (patched in to be
+# read from here).
+export POPPLER_DATADIR="$HERE/usr/share/poppler"
+# GTK's print backends (CUPS and print to file), and no GIO modules of the
+# system's, which are built for its own, newer GLib: only dconf, to keep
+# settings such as the file chooser's.
+export GTK_EXE_PREFIX="$HERE/usr"
+export GTK_PATH="$HERE/usr/lib/gtk-4.0"
+export GIO_MODULE_DIR="$HERE/usr/lib/gio/modules"
+export GSETTINGS_SCHEMA_DIR="$HERE/usr/share/glib-2.0/schemas"
+export LIBHEIF_PLUGIN_PATH="$HERE/usr/lib/libheif/plugins"
+export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+# The image loaders' list names them by their full paths: written anew for
+# where the AppImage is mounted, and removed when Makula ends.
+loaders=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/makula-pixbuf-loaders.XXXXXX") || exit 1
+sed "s|@APPDIR@|$HERE|g" "$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache.in" >"$loaders"
+export GDK_PIXBUF_MODULE_FILE="$loaders"
+
+"$HERE/usr/bin/makula" "$@"
+status=$?
+rm -f "$loaders"
+exit $status
