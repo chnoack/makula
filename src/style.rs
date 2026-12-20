@@ -1,9 +1,9 @@
 //! Application stylesheet.
 //!
 //! One CSS string, applied to the whole display on `startup`. Light/dark
-//! values mostly ride on libadwaita's `@named` colors, so only the handful
-//! of custom surfaces below (canvas, footer, keycaps) need an explicit
-//! `prefers-color-scheme` override.
+//! values mostly ride on libadwaita's `@named` colors; the canvas's own
+//! gray has a dark one in `DARK_CSS`, applied while libadwaita's style is
+//! dark (GTK before 4.20 knows no `prefers-color-scheme` media query).
 
 use gtk::gdk;
 
@@ -11,11 +11,6 @@ const CSS: &str = r#"
 /* ---- Canvas -------------------------------------------------------- */
 .makula-canvas {
     background-color: #e6e6e6;
-}
-@media (prefers-color-scheme: dark) {
-    .makula-canvas {
-        background-color: #262626;
-    }
 }
 
 /* Presenting: the page alone on black. */
@@ -83,15 +78,42 @@ const CSS: &str = r#"
 }
 "#;
 
-/// Register `CSS` with the default display; called once on `startup`.
+/// What changes in a dark style, over `CSS`.
+const DARK_CSS: &str = r#"
+.makula-canvas {
+    background-color: #262626;
+}
+"#;
+
+/// Register `CSS` with the default display, and `DARK_CSS` while the
+/// style is dark; called once on `startup`.
 pub fn load() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);
-    if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+
+    let dark = gtk::CssProvider::new();
+    dark.load_from_string(DARK_CSS);
+    let apply = move |manager: &adw::StyleManager| {
+        if manager.is_dark() {
+            // Over `CSS`.
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &dark,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        } else {
+            gtk::style_context_remove_provider_for_display(&display, &dark);
+        }
+    };
+    let manager = adw::StyleManager::default();
+    apply(&manager);
+    manager.connect_dark_notify(apply);
 }
