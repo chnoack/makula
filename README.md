@@ -309,7 +309,7 @@ switch on: a page is never turned into an image for text recognition.
 Each [release](https://github.com/chnoack/makula/releases) has packages for
 x86-64 Linux, built and tested for:  Debian 13, Ubuntu 24.04, Ubuntu 26.04, Fedora 44, Fedora 45, Arch or any Linux OS with Flatpak or as AppImage. Download them from the **Assets** list at the bottom of the
 [latest release](https://github.com/chnoack/makula/releases/latest) (on the
-overview of all releases, click “Assets” to unfold it).  You can also build from source (see below).
+overview of all releases, click “Assets” to unfold it).
 
 The packages use the system's GTK, libadwaita and
 Poppler, and recommend the image loaders and Tesseract. The Flatpak runs on
@@ -319,111 +319,150 @@ release's file over it. The AppImage bundles everything but Tesseract. What
 each opens: Ubuntu 24.04 has no JPEG XL loader, and Fedora's HEIC loader
 needs `libheif-freeworld` from RPM Fusion.
 
-To build from source, see [Building](#building).
+To build from source, see [Building and installing from source](#building-and-installing-from-source).
 
-## Building
+## Building and installing from source
 
-Requirements: Rust ≥ 1.92, GTK ≥ 4.14, libadwaita ≥ 1.5, poppler-glib ≥ 21.12.
-Saving pages as JPEG XL images also needs libjxl (any release from 0.7 on)
-when it is used: Makula loads it only then, and starts without it.
+### Requirements
+
+- Rust 1.92 or newer, best from [rustup](https://rustup.rs): the Rust of
+  older distributions (Ubuntu 24.04, Debian 13) is too old
+- a C compiler and `pkg-config`
+- GTK 4.14, libadwaita 1.5 and poppler-glib 21.12 or newer, with their
+  development files
+- optional: libjxl (any release from 0.7 on), only to save pages as JPEG XL
+  images; Makula loads it then and starts without it
 
 ```sh
 # Arch / CachyOS
-sudo pacman -S gtk4 libadwaita poppler-glib libjxl
-# Debian / Ubuntu
-sudo apt install libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev
+sudo pacman -S --needed base-devel rust gtk4 libadwaita poppler-glib libjxl
+# Debian / Ubuntu (and Rust from rustup)
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev
 # Fedora
-sudo dnf install gtk4-devel libadwaita-devel poppler-glib-devel libjxl
-# macOS (Homebrew)
-brew install pkgconf gtk4 libadwaita poppler jpeg-xl
+sudo dnf install gcc pkgconf cargo gtk4-devel libadwaita-devel poppler-glib-devel libjxl
+# macOS (Homebrew, with the Xcode Command Line Tools)
+brew install rust pkgconf gtk4 libadwaita poppler jpeg-xl
+```
 
+To open HEIC and JPEG XL images, and to recognize text, Makula also needs
+the image loaders and Tesseract at runtime: see [Opening files](#opening-files)
+and [Recognizing text](#recognizing-text).
+
+### Building and running
+
+```sh
 cargo run --release -- path/to/document.pdf
 cargo test
 ```
 
-On macOS, GTK uses its native Quartz backend rather than Wayland, so the
-window is a regular Mac window; everything else works the same.
-
 A binary built on one Linux distribution runs on others that have at least
-these versions (and glibc 2.35): Makula uses nothing newer, even when built
-against newer libraries.
+the versions above (and glibc 2.35): Makula uses nothing newer, even when
+built against newer libraries. On macOS, GTK uses its native Quartz backend
+rather than Wayland, so the window is a regular Mac window; everything else
+works the same.
 
-### Installing from source
-
-To install the build locally (puts the `makula` binary in `~/.cargo/bin`, on
-`PATH` by default on both Linux and macOS). On macOS this is a bare
-executable, so it shows a generic icon in the Dock; see
-[macOS app bundle](#macos-app-bundle) below for the proper icon:
+### Installing on Linux
 
 ```sh
 cargo install --path .
-```
-
-On Linux, also register the desktop entry and icon so it shows up in
-application launchers:
-
-```sh
 install -Dm644 linux/io.github.chnoack.Makula.desktop ~/.local/share/applications/io.github.chnoack.Makula.desktop
 install -Dm644 icons/io.github.chnoack.Makula.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.chnoack.Makula.svg
 ```
+
+`cargo install` puts the `makula` binary in `~/.cargo/bin`, which is on
+`PATH` by default; the desktop entry and icon make Makula show up in
+application launchers and as a choice for opening PDFs. After building a
+new version, run `cargo install --path .` again and restart Makula.
 
 To uninstall:
 
 ```sh
 cargo uninstall makula
-# Linux, if the desktop entry and icon were installed:
 rm ~/.local/share/applications/io.github.chnoack.Makula.desktop
 rm ~/.local/share/icons/hicolor/scalable/apps/io.github.chnoack.Makula.svg
 ```
 
-### Checking the dependencies
+### Installing on macOS
 
-Before a release, check the dependencies for known vulnerabilities (RustSec),
-licenses compatible with MIT, duplicates and their sources
-(configured in `deny.toml`):
-
-```sh
-cargo install --locked cargo-deny   # once
-cargo deny check
-```
-
-PDF parsing and rendering happen in the system's Poppler library, so keeping
-the system packages up to date matters as much as the Rust dependencies.
-Pages, thumbnails and search run on worker threads with their own Poppler
-instances, so a hostile PDF (a “PDF bomb” that takes seconds to render) slows
-down only that page and never freezes the window.
-
-### Flatpak
-
-`flatpak/io.github.chnoack.Makula.yml` builds Makula as a Flatpak on the
-GNOME 51 runtime, with Poppler and Tesseract (and its German and English
-models) built in, so it runs the same on any distribution:
+`cargo install --path .` works on macOS too, but a bare binary shows a
+generic icon in the Dock: the icon comes only with an app bundle.
+`scripts/macos-bundle.sh` builds a release binary, renders
+`icons/io.github.chnoack.Makula.svg` into an `.icns`, and assembles an
+ad-hoc signed `Makula.app` with `macos/Info.plist` (it needs `librsvg`,
+which `gtk4` already pulls in):
 
 ```sh
-flatpak install flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
-flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak/io.github.chnoack.Makula.yml
-flatpak run io.github.chnoack.Makula
+./scripts/macos-bundle.sh
+open target/release/macos/Makula.app
 ```
 
-The bundle on the releases, `makula-<version>-x86_64.flatpak`, comes from
-the test script below: run without `--bundle`, it builds one from the working
-copy into `target/flatpak/makula.flatpak`.
-
-Flatpak builds without network access, so `flatpak/cargo-sources.json` lists
-the Rust crates to download first. After changing `Cargo.lock`, regenerate
-it with `python3 flatpak/cargo-sources.py`.
-
-To check the Flatpak on a fresh Ubuntu LTS, in Docker:
+To install it, and still launch it by typing `makula` in a terminal:
 
 ```sh
-scripts/test-flatpak-ubuntu.sh                 # builds the Flatpak first
-scripts/test-flatpak-ubuntu.sh --bundle makula.flatpak --ubuntu 24.04
+mkdir -p ~/Applications
+rm -rf ~/Applications/Makula.app
+cp -R target/release/macos/Makula.app ~/Applications/Makula.app
+
+cat > ~/.cargo/bin/makula <<'EOF'
+#!/usr/bin/env bash
+# Launches the Makula.app bundle (for its Dock icon) instead of running a
+# bare binary. Re-created by Makula's own install steps; if you
+# `cargo install --path .` again, this gets overwritten with the raw binary
+# and needs to be put back.
+exec open -a Makula "$@"
+EOF
+chmod +x ~/.cargo/bin/makula
 ```
 
-It installs Makula there with the GNOME runtime from Flathub, checks text
-recognition, opens a PDF and images in windows on a headless display, and
-quits, failing on any warning from Makula. The first run downloads the
-runtime (about 1 GB) into the Docker image; later runs reuse it.
+`makula file.pdf` then opens that file through the bundle. To uninstall,
+remove both: `rm -rf ~/Applications/Makula.app ~/.cargo/bin/makula`.
+
+## Building the release files
+
+The packages and the AppImage on each release are built in Docker
+containers, so they do not depend on the system they are built on; the
+Flatpak is built with flatpak-builder against the GNOME runtime. Each is
+then tested on fresh containers of the systems it is for. All of it needs
+network access, and all but the Flatpak's build needs Docker.
+
+### Packages for Debian, Ubuntu, Fedora and Arch
+
+`packages/build.sh` builds native packages into `target/packages`, each in a
+Docker container of the release it is for, against that release's GTK,
+libadwaita and Poppler (1–2 MB each):
+
+```sh
+packages/build.sh                      # all of them
+packages/build.sh ubuntu2404 arch      # some: debian13 ubuntu2404 ubuntu2604 fedora44 fedora45 arch
+packages/test.sh                       # installs and checks each on a fresh container
+```
+
+| Target       | Package                                   | Built with                       |
+|--------------|-------------------------------------------|----------------------------------|
+| `debian13`   | `makula_<version>-1~debian13_amd64.deb`    | cargo-deb (`Cargo.toml`)         |
+| `ubuntu2404` | `makula_<version>-1~ubuntu24.04_amd64.deb` | cargo-deb                        |
+| `ubuntu2604` | `makula_<version>-1~ubuntu26.04_amd64.deb` | cargo-deb                        |
+| `fedora44`   | `makula-<version>-1.fc44.x86_64.rpm`       | `packages/makula.spec`           |
+| `fedora45`   | `makula-<version>-1.fc45.x86_64.rpm`       | `packages/makula.spec`           |
+| `arch`       | `makula-<version>-1-x86_64.pkg.tar.zst`    | `packages/PKGBUILD`, with namcap |
+
+Each depends on the libraries the binary links, and recommends (on Arch:
+names as optional) the image loaders for HEIC and JPEG XL, libjxl and
+Tesseract with English. What opens differs with what a release has: Ubuntu
+24.04 has no JPEG XL image loader, and Fedora leaves the HEVC decoding HEIC
+takes to RPM Fusion (`libheif-freeworld`). The version is that of
+`Cargo.toml`; `packages/makula.spec` (with its changelog) and
+`packages/PKGBUILD` must match it, which the build checks. For the AUR,
+`PKGBUILD` takes the release tag's tarball, its checksum filled in with
+`updpkgsums` once the tag exists.
+
+On GitHub's release pages, the `~` in the `.deb` names turns into `.`
+(`makula_<version>-1.debian13_amd64.deb`): GitHub does not allow it in file
+names.
+
+`packages/test.sh` installs each package with what it recommends, opens a
+PDF and images in windows on a headless display, the Open and Print dialogs,
+and fails on any warning from Makula.
 
 ### AppImage
 
@@ -469,79 +508,48 @@ opens the Open and Print dialogs with the bundled CUPS backend, and fails
 on any warning from Makula. The AppImage bundles Poppler, so passing it on
 means meeting the GPL (see [License](#license)).
 
-### Packages for Debian, Ubuntu, Fedora and Arch
+### Flatpak
 
-`packages/build.sh` builds native packages into `target/packages`, each in a
-Docker container of the release it is for, against that release's GTK,
-libadwaita and Poppler (1–2 MB each):
-
-```sh
-packages/build.sh                      # all of them
-packages/build.sh ubuntu2404 arch      # some: debian13 ubuntu2404 ubuntu2604 fedora44 fedora45 arch
-packages/test.sh                       # installs and checks each on a fresh container
-```
-
-| Target       | Package                                   | Built with                       |
-|--------------|-------------------------------------------|----------------------------------|
-| `debian13`   | `makula_<version>-1~debian13_amd64.deb`    | cargo-deb (`Cargo.toml`)         |
-| `ubuntu2404` | `makula_<version>-1~ubuntu24.04_amd64.deb` | cargo-deb                        |
-| `ubuntu2604` | `makula_<version>-1~ubuntu26.04_amd64.deb` | cargo-deb                        |
-| `fedora44`   | `makula-<version>-1.fc44.x86_64.rpm`       | `packages/makula.spec`           |
-| `fedora45`   | `makula-<version>-1.fc45.x86_64.rpm`       | `packages/makula.spec`           |
-| `arch`       | `makula-<version>-1-x86_64.pkg.tar.zst`    | `packages/PKGBUILD`, with namcap |
-
-Each depends on the libraries the binary links, and recommends (on Arch:
-names as optional) the image loaders for HEIC and JPEG XL, libjxl and
-Tesseract with English. What opens differs with what a release has: Ubuntu
-24.04 has no JPEG XL image loader, and Fedora leaves the HEVC decoding HEIC
-takes to RPM Fusion (`libheif-freeworld`). The version is that of
-`Cargo.toml`; `packages/makula.spec` (with its changelog) and
-`packages/PKGBUILD` must match it, which the build checks. For the AUR,
-`PKGBUILD` takes the release tag's tarball, its checksum filled in with
-`updpkgsums` once the tag exists.
-
-On GitHub's release pages, the `~` in the `.deb` names turns into `.`
-(`makula_<version>-1.debian13_amd64.deb`): GitHub does not allow it in file
-names.
-
-`packages/test.sh` installs each package with what it recommends, opens a
-PDF and images in windows on a headless display, the Open and Print dialogs,
-and fails on any warning from Makula.
-
-### macOS app bundle
+`flatpak/io.github.chnoack.Makula.yml` builds Makula as a Flatpak on the
+GNOME 51 runtime, with Poppler and Tesseract (and its German and English
+models) built in, so it runs the same on any distribution:
 
 ```sh
-./scripts/macos-bundle.sh
-open target/release/macos/Makula.app
+flatpak install flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
+flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak/io.github.chnoack.Makula.yml
+flatpak run io.github.chnoack.Makula
 ```
 
-Builds a release binary, renders `icons/io.github.chnoack.Makula.svg` into an
-`.icns`, and assembles an ad-hoc signed `Makula.app` with `macos/Info.plist`.
-Requires Xcode Command Line Tools and `librsvg` (`brew install librsvg`,
-already pulled in by `gtk4`).
+The bundle on the releases, `makula-<version>-x86_64.flatpak`, comes from
+the test script below: run without `--bundle`, it builds one from the working
+copy into `target/flatpak/makula.flatpak`.
 
-On macOS, the Dock icon only comes from this bundle, not from the bare
-`cargo install` binary. To install it locally and still launch it by typing
-`makula` in a terminal:
+Flatpak builds without network access, so `flatpak/cargo-sources.json` lists
+the Rust crates to download first. After changing `Cargo.lock`, regenerate
+it with `python3 flatpak/cargo-sources.py`.
+
+To check the Flatpak on a fresh Ubuntu LTS, in Docker:
 
 ```sh
-mkdir -p ~/Applications
-rm -rf ~/Applications/Makula.app
-cp -R target/release/macos/Makula.app ~/Applications/Makula.app
-
-cat > ~/.cargo/bin/makula <<'EOF'
-#!/usr/bin/env bash
-# Launches the Makula.app bundle (for its Dock icon) instead of running a
-# bare binary. Re-created by Makula's own install steps; if you
-# `cargo install --path .` again, this gets overwritten with the raw binary
-# and needs to be put back.
-exec open -a Makula "$@"
-EOF
-chmod +x ~/.cargo/bin/makula
+scripts/test-flatpak-ubuntu.sh                 # builds the Flatpak first
+scripts/test-flatpak-ubuntu.sh --bundle makula.flatpak --ubuntu 24.04
 ```
 
-`makula file.pdf` then opens that file through the bundle. To uninstall,
-remove both: `rm -rf ~/Applications/Makula.app ~/.cargo/bin/makula`.
+It installs Makula there with the GNOME runtime from Flathub, checks text
+recognition, opens a PDF and images in windows on a headless display, and
+quits, failing on any warning from Makula. The first run downloads the
+runtime (about 1 GB) into the Docker image; later runs reuse it.
+
+### Checking the dependencies
+
+Before a release, check the dependencies for known vulnerabilities (RustSec),
+licenses compatible with MIT, duplicates and their sources
+(configured in `deny.toml`):
+
+```sh
+cargo install --locked cargo-deny   # once
+cargo deny check
+```
 
 ### Releasing
 
@@ -556,6 +564,14 @@ remove both: `rm -rf ~/Applications/Makula.app ~/.cargo/bin/makula`.
 4. Fill in the `PKGBUILD`'s checksum for the tag's tarball (`updpkgsums`).
 5. Create the GitHub release as a draft with all files and `SHA256SUMS`
    (with the `.deb` names as GitHub shows them), check it, then publish it.
+
+## Security
+
+PDF parsing and rendering happen in the system's Poppler library, so keeping
+the system packages up to date matters as much as the Rust dependencies.
+Pages, thumbnails and search run on worker threads with their own Poppler
+instances, so a hostile PDF (a “PDF bomb” that takes seconds to render) slows
+down only that page and never freezes the window.
 
 ## Project layout
 
