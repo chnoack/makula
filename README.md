@@ -3,9 +3,8 @@
 <img src="icons/io.github.chnoack.Makula.svg" width="128" height="128" alt="Makula icon" align="right">
 
 A clean, native PDF previewer written in Rust. Makula runs natively on Linux
-with Wayland (and tested with [niri](https://github.com/YaLTeR/niri)), and
-also builds and runs on macOS. It provides a clean decluttered UI: a quiet
-header bar, one page filling the view on a neutral canvas, an optional
+with Wayland and X11, and also builds and runs on macOS. It provides a clean decluttered UI:
+a quiet header bar, one page filling the view on a neutral canvas, an optional
 thumbnail sidebar, and no menu bar. The canvas follows the system's light or
 dark style.
 
