@@ -311,6 +311,11 @@ flatpak run org.flatpak.Builder --user --install --force-clean build-dir flatpak
 flatpak run io.github.chnoack.Makula
 ```
 
+Each release on GitHub carries the bundle `makula-<version>-x86_64.flatpak`;
+`flatpak install --user` it, and the runtime comes from Flathub. To make one
+from the working copy, run the test script below without `--bundle`: it
+leaves it in `target/flatpak/makula.flatpak`.
+
 Flatpak builds without network access, so `flatpak/cargo-sources.json` lists
 the Rust crates to download first. After changing `Cargo.lock`, regenerate
 it with `python3 flatpak/cargo-sources.py`.

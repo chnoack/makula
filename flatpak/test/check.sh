@@ -14,6 +14,10 @@ check() { # description, then a command that succeeds if the check does
 	if "$@"; then pass "$what"; else fail "$what"; fi
 }
 
+# Flatpak before 1.16 (Ubuntu 24.04) cannot run apps without the system bus,
+# which every real system has but a bare container lacks.
+mkdir -p /run/dbus && dbus-daemon --system --fork 2>/dev/null
+
 echo "== $(. /etc/os-release; echo "$PRETTY_NAME"), glibc $(ldd --version | head -1 | awk '{print $NF}')"
 flatpak list --app --columns=application,version | grep "$APP"
 
