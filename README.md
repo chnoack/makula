@@ -368,6 +368,50 @@ rm ~/.local/share/applications/io.github.chnoack.Makula.desktop
 rm ~/.local/share/icons/hicolor/scalable/apps/io.github.chnoack.Makula.svg
 ```
 
+### AppImage
+
+`appimage/build.sh` builds `target/appimage/Makula-<version>-x86_64.AppImage`
+(about 27 MB), a single file that runs on Linux distributions from 2024 on
+(glibc 2.39 or newer, x86-64):
+
+```sh
+appimage/build.sh            # reuses the build container of the last run
+appimage/build.sh --fresh    # starts from a new one
+./target/appimage/Makula-*-x86_64.AppImage path/to/document.pdf
+```
+
+It needs Docker and network access. The build runs in an Ubuntu 24.04
+container (`makula-appimage`, kept between runs, so later builds only
+rebuild Makula): its libraries are built for any x86-64 processor, and its
+GTK 4.14 and libadwaita 1.5 are the oldest Makula takes. Built there,
+without what Makula does not use:
+
+- Poppler without NSS, GPGME and curl (validating signatures, loading over
+  HTTP), with poppler-data for Chinese, Japanese and Korean text;
+- libadwaita without AppStream, which brings curl, LDAP, SSH and more;
+- libxml2 without ICU (30 MB of Unicode data);
+- libjxl, for its JPEG XL image loader (Ubuntu 24.04 has none).
+
+GTK's CUPS print backend and the HEIF, TIFF and SVG image loaders come from
+Ubuntu. The system provides glibc and the C++ runtime, the graphics drivers,
+Wayland and X11, fonts (fontconfig, FreeType), libmount and the MIME
+database; text recognition uses the system's `tesseract` when it is
+installed. The bundled libraries find one another by their RUNPATH, so
+`tesseract` runs with the system's own.
+
+To check the AppImage on a fresh Fedora, in Docker:
+
+```sh
+appimage/test.sh                                   # the newest in target/appimage
+appimage/test.sh --appimage Makula.AppImage --fedora 44
+```
+
+It checks that every library is found, opens a PDF and HEIC and JPEG XL
+images in windows on a headless display with the bundled image loaders,
+opens the Open and Print dialogs with the bundled CUPS backend, and fails
+on any warning from Makula. The AppImage bundles Poppler, so passing it on
+means meeting the GPL (see [License](#license)).
+
 ### macOS app bundle
 
 ```sh
@@ -442,6 +486,13 @@ flatpak/
 ├── cargo-sources.json             the Rust crates, for the offline Flatpak build
 ├── cargo-sources.py               writes cargo-sources.json from Cargo.lock
 └── test/                          the Ubuntu test: container, checks, sample images
+appimage/
+├── build.sh                       builds the AppImage in an Ubuntu 24.04 container (Docker)
+├── inside.sh                      the build steps, run in that container
+├── AppRun                         starts Makula from the AppImage
+├── libadwaita-no-appstream.py     builds libadwaita without AppStream
+├── test.sh                        checks the AppImage on a fresh Fedora (Docker)
+└── test/                          the Fedora test: container and checks
 macos/
 └── Info.plist                        app bundle metadata, used by scripts/macos-bundle.sh
 scripts/

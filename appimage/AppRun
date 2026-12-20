@@ -1,7 +1,8 @@
 #!/bin/sh
 # Start Makula from its AppImage. The bundled programs and libraries find
-# one another by their RUNPATH, not LD_LIBRARY_PATH, so the programs Makula
-# starts (qpdf, tesseract, djxl) run with the system's own libraries.
+# one another by their RUNPATH, not LD_LIBRARY_PATH, so the program Makula
+# starts for text recognition (tesseract) runs with the system's own
+# libraries.
 HERE=$(dirname "$(readlink -f "$0")")
 
 # Poppler's encodings for Chinese, Japanese and Korean (patched in to be

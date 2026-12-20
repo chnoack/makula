@@ -11,8 +11,9 @@
 # - libadwaita without AppStream (its about window read from appdata),
 #   which brings curl, LDAP, SSH, systemd and more;
 # - libxml2 without ICU (30 MB of Unicode data), for librsvg's icons.
-# GTK's CUPS print backend stays. qpdf, tesseract and djxl, and libjxl for
-# saving JPEG XL, are the system's: Makula runs them when they are there.
+# GTK's CUPS print backend stays. libjxl is built here for its image loader
+# (Ubuntu 24.04 has none), and serves saving JPEG XL too. tesseract is the
+# system's: Makula runs it for text recognition when it is there.
 set -euo pipefail
 
 PREFIX=/opt/makula
@@ -23,14 +24,16 @@ POPPLER=26.12.0
 POPPLER_SHA=1c15f3b4ce790e30bc3c4d32d98efb068a4d48701820ea377d257ced083be024
 POPPLER_DATA=0.4.12
 POPPLER_DATA_SHA=c835b640a40ce357e1b83666aabd95edffa24ddddd49b8daff63adb851cdab74
+JXL=0.13.0
+JXL_SHA=24d18c9af2d1f5a17730b3f8d3f70a5c16e5ac303f5d9d5fe9dc00cf7ca82af2
 export DEBIAN_FRONTEND=noninteractive
 mkdir -p $BUILD
 cd $BUILD
 
 step() { echo "==> $*"; }
-fetch() { # url, sha256
-	local file=${1##*/}
-	[ -f "$file" ] || curl -sSfLO "$1"
+fetch() { # url, sha256[, file name]
+	local file=${3:-${1##*/}}
+	[ -f "$file" ] || curl -sSfL -o "$file" "$1"
 	echo "$2  $file" | sha256sum -c --quiet -
 }
 
@@ -42,7 +45,7 @@ if [ ! -f $BUILD/.deps ]; then
 		ca-certificates xz-utils file patchelf python3 autoconf automake libtool \
 		libgtk-4-dev libcairo2-dev libfreetype-dev libfontconfig-dev libjpeg-dev \
 		libpng-dev libtiff-dev libopenjp2-7-dev liblcms2-dev libglib2.0-dev zlib1g-dev \
-		liblzma-dev heif-gdk-pixbuf libheif-plugin-libde265 librsvg2-common \
+		liblzma-dev libbrotli-dev libhwy-dev heif-gdk-pixbuf libheif-plugin-libde265 librsvg2-common \
 		adwaita-icon-theme dconf-gsettings-backend >/dev/null
 	apt-get build-dep -y -qq libadwaita-1 >/dev/null
 	touch $BUILD/.deps
@@ -83,6 +86,25 @@ if [ ! -f $PREFIX/lib/libpoppler-glib.so.8 ]; then
 	tar xf poppler-data-$POPPLER_DATA.tar.gz
 	cmake -S poppler-data-$POPPLER_DATA -B pd-build -DCMAKE_INSTALL_PREFIX=$PREFIX >/dev/null
 	cmake --install pd-build >/dev/null
+fi
+
+if [ ! -f $PREFIX/lib/libjxl.so.${JXL%.*} ]; then
+	step "Building libjxl $JXL"
+	fetch https://github.com/libjxl/libjxl/archive/refs/tags/v$JXL.tar.gz $JXL_SHA libjxl-$JXL.tar.gz
+	rm -rf libjxl-$JXL jxl-build
+	tar xf libjxl-$JXL.tar.gz
+	# The library and its image loader, with Ubuntu's Brotli, Highway and
+	# Little CMS.
+	cmake -S libjxl-$JXL -B jxl-build -G Ninja -Wno-dev \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_INSTALL_LIBDIR=lib \
+		-DBUILD_TESTING=OFF -DJPEGXL_ENABLE_TOOLS=OFF -DJPEGXL_ENABLE_DOXYGEN=OFF \
+		-DJPEGXL_ENABLE_MANPAGES=OFF -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_EXAMPLES=OFF \
+		-DJPEGXL_ENABLE_JNI=OFF -DJPEGXL_ENABLE_SJPEG=OFF -DJPEGXL_ENABLE_OPENEXR=OFF \
+		-DJPEGXL_ENABLE_JPEGLI=OFF -DJPEGXL_ENABLE_SKCMS=OFF -DJPEGXL_ENABLE_TRANSCODE_JPEG=OFF \
+		-DJPEGXL_FORCE_SYSTEM_BROTLI=ON -DJPEGXL_FORCE_SYSTEM_HWY=ON -DJPEGXL_FORCE_SYSTEM_LCMS2=ON \
+		-DJPEGXL_ENABLE_PLUGINS=ON -DJPEGXL_ENABLE_PLUGIN_GDKPIXBUF=ON \
+		-DJPEGXL_ENABLE_PLUGIN_GIMP210=OFF -DJPEGXL_ENABLE_PLUGIN_MIME=OFF >/dev/null
+	ninja -C jxl-build install >/dev/null
 fi
 
 if [ ! -f $PREFIX/lib/libadwaita-1.so.0 ]; then
@@ -139,6 +161,8 @@ install -Dm755 -t $modules/gtk-4.0/4.0.0/printbackends \
 	$ARCH_LIB/gtk-4.0/4.0.0/printbackends/libprintbackend-{cups,file}.so
 install -Dm755 -t $modules/gdk-pixbuf-2.0/2.10.0/loaders \
 	$ARCH_LIB/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-{svg,tiff,heif}.so
+install -Dm755 -t $modules/gdk-pixbuf-2.0/2.10.0/loaders \
+	$PREFIX/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-jxl.so
 install -Dm755 -t $modules/libheif/plugins $ARCH_LIB/libheif/plugins/libheif-libde265.so
 install -Dm755 -t $modules/gio/modules $ARCH_LIB/gio/modules/libdconfsettings.so
 
@@ -166,6 +190,8 @@ LD_LIBRARY_PATH=$PREFIX/lib ldd $elves 2>/dev/null |
 		[[ $name =~ $excluded ]] && continue
 		cp -L "$path" $APPDIR/usr/lib/"$name"
 	done
+# Loaded only when saving JPEG XL, by name: not among the above.
+cp -L $PREFIX/lib/libjxl_threads.so.${JXL%.*} $APPDIR/usr/lib/
 if LD_LIBRARY_PATH=$APPDIR/usr/lib ldd $elves $APPDIR/usr/lib/*.so* 2>/dev/null | grep "not found"; then
 	echo "error: libraries missing" >&2
 	exit 1
@@ -183,7 +209,10 @@ done
 LD_LIBRARY_PATH=$APPDIR/usr/lib $ARCH_LIB/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders \
 	$modules/gdk-pixbuf-2.0/2.10.0/loaders/*.so |
 	sed "s|$APPDIR|@APPDIR@|g" >$modules/gdk-pixbuf-2.0/2.10.0/loaders.cache.in
-grep -q "image/heif" $modules/gdk-pixbuf-2.0/2.10.0/loaders.cache.in
+for type in image/heif image/jxl image/tiff image/svg; do
+	grep -q "\"$type" $modules/gdk-pixbuf-2.0/2.10.0/loaders.cache.in ||
+		{ echo "error: no image loader for $type" >&2; exit 1; }
+done
 
 step "Packing the AppImage"
 if [ ! -x $BUILD/appimagetool ]; then
